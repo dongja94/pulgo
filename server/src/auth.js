@@ -1,6 +1,7 @@
 // 계정·로그인·토큰
 import { db, now, hashPassword, verifyPassword, newToken, hashToken, USERNAME_RE, MIN_PASSWORD } from './db.js';
 import { fail, clean, parseCookies, isHttps, clientIp, limiter } from './http.js';
+import { live } from './live.js';
 
 const SESSION_MS = 180 * 24 * 3600 * 1000;
 const SIGNUP = !/^(off|0|false|no)$/i.test(process.env.SIGNUP || 'on');
@@ -12,6 +13,11 @@ const q = {
   userById: db.prepare('SELECT * FROM users WHERE id = ?'),
   insertUser: db.prepare('INSERT INTO users (username, name, pw, role, is_admin, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
   userCount: db.prepare('SELECT COUNT(*) AS n FROM users'),
+  adminUsers: db.prepare(`SELECT u.id, u.username, u.name, u.role, u.is_admin, u.created_at,
+      (SELECT MAX(last_used) FROM tokens t WHERE t.user_id = u.id) AS last_active,
+      (SELECT COUNT(*) FROM workbooks w WHERE w.owner_id = u.id) AS workbooks,
+      (SELECT COUNT(*) FROM attempts a WHERE a.user_id = u.id) AS attempts
+    FROM users u ORDER BY u.id DESC`),
   setName: db.prepare('UPDATE users SET name = ?, role = ? WHERE id = ?'),
   setPw: db.prepare('UPDATE users SET pw = ? WHERE id = ?'),
   search: db.prepare("SELECT id, username, name, role FROM users WHERE username LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\' ORDER BY username LIMIT 20"),
@@ -110,6 +116,16 @@ export function authRoutes(r) {
     const w = clean(c.url.searchParams.get('q'), 40).replace(/[\\%_]/g, (x) => `\\${x}`);
     if (!w) return { users: [] };
     return { users: q.search.all(`%${w}%`, `%${w}%`).filter((u) => u.id !== c.auth.user.id).map(userOut) };
+  });
+
+  // 관리자: 가입한 회원 목록 (비밀번호·토큰은 내보내지 않는다)
+  r.get('/api/admin/users', (c) => {
+    if (!c.auth.user.isAdmin) fail(403, '관리자만 볼 수 있습니다');
+    const users = q.adminUsers.all().map((u) => ({
+      ...userOut(u), createdAt: u.created_at, lastActive: u.last_active || null,
+      online: live.online(u.id), workbooks: u.workbooks, attempts: u.attempts,
+    }));
+    return { users };
   });
 
   // API 토큰 (스크립트·Claude Code 에서 문제집 올리기, MCP 헤더 인증)

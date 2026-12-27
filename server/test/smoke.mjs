@@ -72,6 +72,15 @@ await step('가입·로그인', async () => {
   await assert.rejects(api(null, 'POST', '/api/login', { username: 'alice', password: 'nope' }));
 });
 
+await step('관리자: 회원 목록', async () => {
+  const r = await api(A, 'GET', '/api/admin/users');
+  assert.deepEqual(r.users.map((u) => u.username), ['bob', 'alice']);
+  assert.equal(r.users[0].role, 'teacher');
+  assert.ok(r.users[1].createdAt && r.users[1].lastActive);
+  assert.ok(!('pw' in r.users[0]));
+  await assert.rejects(api(B, 'GET', '/api/admin/users')); // 관리자만
+});
+
 await step('문제집 가져오기·조회 (정답 숨김)', async () => {
   const r = await api(A, 'POST', '/api/workbooks/import', sample);
   wb = (await api(A, 'GET', `/api/workbooks/${r.workbook.id}`)).workbook;
@@ -82,6 +91,9 @@ await step('문제집 가져오기·조회 (정답 숨김)', async () => {
   assert.equal(probChoice.answer, '2'); // 주인은 정답을 본다
   await assert.rejects(api(B, 'GET', `/api/workbooks/${wb.id}`)); // 비공개
   await api(A, 'PUT', `/api/workbooks/${wb.id}/sharing`, { visibility: 'users', users: ['bob'] });
+  assert.deepEqual((await api(A, 'GET', `/api/workbooks/${wb.id}`)).workbook.sharedUsers, [{ username: 'bob', name: '밥', role: 'teacher' }]);
+  const sr = await api(A, 'GET', '/api/users/search?q=%EB%B0%A5'); // 이름으로 찾기
+  assert.deepEqual(sr.users.map((u) => u.username), ['bob']);
   const wbB = (await api(B, 'GET', `/api/workbooks/${wb.id}`)).workbook;
   assert.equal(wbB.units[0].items.find((i) => i.id === probChoice.id).answer, undefined);
   const shared = await api(B, 'GET', '/api/workbooks?scope=shared');

@@ -1,10 +1,10 @@
 // 풀이 기록, 질문함, 친구·대화, 풀이 공유
 import { get, post, del, bus, session } from './api.js';
-import { h, clear, toast, modal, ask, fmtTime, fmtDur, confirmBox } from './util.js';
+import { h, clear, toast, modal, fmtTime, fmtDur, confirmBox } from './util.js';
 import { mdEl, mdInline } from './md.js';
 import { InkCanvas, inkToolbar } from './ink.js';
 import { call } from './rtc.js';
-import { state, go, loadFriends } from './app.js';
+import { state, go, loadFriends, userPicker } from './app.js';
 
 // ---------- 풀이 보기 (재생) ----------
 function replayBox(strokes, { autoplay = true } = {}) {
@@ -203,9 +203,20 @@ export async function viewChats(el, { chatId } = {}) {
   }
 
   async function addFriend() {
-    const id = await ask('친구 추가', { label: '친구의 아이디', placeholder: '예: minsu_09' });
-    if (!id) return;
-    try { await post('/api/friends', { username: id.trim().toLowerCase() }); toast('친구가 되었어요'); renderSide(); } catch (e) { toast(e.message, { kind: 'error' }); }
+    const fr = await loadFriends(true);
+    const mine = new Set(fr.map((f) => f.username));
+    const pick = userPicker();
+    modal('친구 추가', h('div', {}, h('p', { class: 'muted small', text: '아이디나 이름으로 찾아서 골라 주세요. 여러 명을 한 번에 추가할 수 있어요.' }), pick.el), [
+      { label: '취소' },
+      { label: '추가', kind: 'primary', onClick: async () => {
+        const names = pick.usernames.filter((n) => !mine.has(n));
+        if (!names.length) { toast(pick.usernames.length ? '이미 친구예요' : '추가할 사람을 골라 주세요', { kind: 'error' }); return false; }
+        try {
+          for (const n of names) await post('/api/friends', { username: n });
+          toast(`${names.length}명과 친구가 되었어요`); renderSide();
+        } catch (e) { toast(e.message, { kind: 'error' }); return false; }
+      } },
+    ]);
   }
 
   function newGroup(fr) {
@@ -238,8 +249,16 @@ export async function viewChats(el, { chatId } = {}) {
         h('button', { class: 'btn small', title: '음성통화', text: '📞', onclick: () => call.join(space, { video: false, title: chat.name }) }),
         h('button', { class: 'btn small', title: '영상통화', text: '🎥', onclick: () => call.join(space, { video: true, title: chat.name }) }),
         chat.kind === 'group' ? h('button', { class: 'btn small', text: '초대', onclick: async () => {
-          const n = await ask('초대', { label: '아이디 (여러 명은 쉼표로)' });
-          if (n) { await post(`/api/chats/${chat.id}/invite`, { usernames: n.split(/[,\s]+/).filter(Boolean) }); }
+          const inRoom = new Set(chat.members.map((m) => m.username));
+          const pick = userPicker({ friends: (await loadFriends()).filter((f) => !inRoom.has(f.username)) });
+          modal('초대', h('div', {}, h('p', { class: 'muted small', text: '아이디나 이름으로 찾거나 친구를 눌러 골라 주세요.' }), pick.el), [
+            { label: '취소' },
+            { label: '초대하기', kind: 'primary', onClick: async () => {
+              const names = pick.usernames.filter((n) => !inRoom.has(n));
+              if (!names.length) { toast(pick.usernames.length ? '이미 이 방에 있어요' : '초대할 사람을 골라 주세요', { kind: 'error' }); return false; }
+              try { await post(`/api/chats/${chat.id}/invite`, { usernames: names }); toast(`${names.length}명을 초대했어요`); } catch (e) { toast(e.message, { kind: 'error' }); return false; }
+            } },
+          ]);
         } }) : null,
         chat.kind !== 'room' ? h('button', { class: 'btn small', text: '나가기', onclick: async () => {
           if (await confirmBox('대화방 나가기', '이 대화방에서 나갈까요?')) { await post(`/api/chats/${chat.id}/leave`); go('#/chats'); }

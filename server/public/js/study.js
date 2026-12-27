@@ -4,7 +4,7 @@ import { h, clear, toast, modal, fmtTime, debounce, deviceName } from './util.js
 import { md, mdEl, mdInline } from './md.js';
 import { InkCanvas, inkToolbar } from './ink.js';
 import { aiConf, sendToClaude, connectorPrompt, explainWithApi, makeProblemsWithApi, problemText } from './ai.js';
-import { state, go, loadFriends } from './app.js';
+import { state, go, loadFriends, userPicker } from './app.js';
 import { openSolution, shareSolutionDialog } from './people.js';
 
 const SEC_LABEL = { main: '', test: '🏁 종합테스트', extra: '✨ 추가문제' };
@@ -396,32 +396,21 @@ export async function viewStudy(el, { wbId, itemId }) {
   // 공유 단위는 문제집: 이 문제 하나만 담은 새 문제집을 만들어 고른 사람에게 공유한다
   async function shareItem() {
     const [friends, chats] = await Promise.all([loadFriends(), get('/api/chats').then((r) => r.chats).catch(() => [])]);
-    const picked = new Set();
-    const users = h('input', { placeholder: '아이디들 (쉼표로)' });
-    const sync = () => { users.value = [...picked].join(', '); };
-    const chips = h('div', { class: 'chips' }, friends.map((f) => {
-      const b = h('button', { class: 'chip', text: `${f.role === 'teacher' ? '👩‍🏫' : '🙂'} ${f.name}`, onclick: () => {
-        if (picked.has(f.username)) picked.delete(f.username); else picked.add(f.username);
-        b.classList.toggle('on', picked.has(f.username));
-        sync();
-      } });
-      return b;
-    }));
-    users.addEventListener('input', () => { picked.clear(); users.value.split(/[,\s]+/).filter(Boolean).forEach((n) => picked.add(n)); });
+    const users = userPicker({ friends });
     const chat = h('select', {}, h('option', { value: '', text: '보내지 않음' }),
       chats.map((c) => h('option', { value: c.id, text: `${c.kind === 'room' ? '👥' : '💬'} ${c.name}` })));
     const title = h('input', { value: `${item.title || '문제'} · ${wb.title}`.slice(0, 120) });
     const msg = h('input', { placeholder: '함께 보낼 말 (선택)' });
     modal('📤 이 문제 공유', h('div', {},
       h('p', { class: 'muted small', text: '이 문제 하나만 담은 새 문제집을 만들어 고른 사람에게 공유해요. (개념은 빼고 문제·정답·해설·힌트만 담겨요)' }),
-      h('label', { class: 'field' }, '공유할 사람', users), friends.length ? chips : '',
+      h('div', { class: 'field' }, '공유할 사람', users.el),
       h('label', { class: 'field' }, '대화방에도 보내기 (그 방 사람 모두에게 공유)', chat),
       h('label', { class: 'field' }, '새 문제집 이름', title),
       h('label', { class: 'field' }, '메시지', msg)), [
       { label: '취소' },
       { label: '공유하기', kind: 'primary', onClick: async () => {
         try {
-          const r = await post(`/api/items/${item.id}/share`, { users: users.value, chatId: chat.value || null, title: title.value, text: msg.value });
+          const r = await post(`/api/items/${item.id}/share`, { users: users.usernames, chatId: chat.value || null, title: title.value, text: msg.value });
           toast(`${r.sharedWith.join(', ')} 님에게 공유했어요${r.missing.length ? ` (없는 아이디: ${r.missing.join(', ')})` : ''}`, { action: '열기', onAction: () => go(`#/w/${r.workbook.id}`) });
         } catch (e) { toast(e.message, { kind: 'error' }); return false; }
       } },

@@ -1,6 +1,6 @@
 // 풀고 웹앱 셸: 로그인, 라우터, 홈·서재, 문제집, 설정, 전역 알림(전화·질문·설명)
 import { session, api, get, post, put, patch, del, bus, connectLive, disconnectLive } from './api.js';
-import { h, $, clear, toast, modal, ask, confirmBox, fmtTime, copyText, ring, native, platform, deviceName, openExternal } from './util.js';
+import { h, $, clear, toast, modal, ask, confirmBox, fmtTime, copyText, ring, native, platform, deviceName, openExternal, debounce } from './util.js';
 import { mdEl } from './md.js';
 import { call } from './rtc.js';
 import { aiConf, MODELS, sendToClaude, connectorPrompt } from './ai.js';
@@ -56,6 +56,7 @@ const ROUTES = [
   [/^#\/room\/([a-z0-9]+)$/, async () => (await import('./room.js')).viewRoom, (m) => ({ code: m[1] })],
   [/^#\/session\/(\d+)$/, async () => (await import('./room.js')).viewSession, (m) => ({ id: m[1] })],
   [/^#\/settings$/, () => viewSettings],
+  [/^#\/admin\/users$/, () => viewAdminUsers],
 ];
 
 let routing = 0;
@@ -278,23 +279,73 @@ async function viewWorkbook(el, { id }) {
   loadTalk();
 }
 
+// 사람 고르기: 아이디·이름으로 검색해서 실제로 있는 사람만 고른다 (아이디 오타 방지)
+export function userPicker({ initial = [], friends = [], onChange } = {}) {
+  const picked = new Map(); // username → { username, name, role }
+  const chosen = h('div', { class: 'chips picker-chosen' });
+  const input = h('input', { type: 'search', placeholder: '아이디나 이름으로 찾기', autocomplete: 'off', autocapitalize: 'none' });
+  const results = h('div', { class: 'picker-results' });
+  const quick = h('div', { class: 'chips' });
+  const icon = (u) => (u.role === 'teacher' ? '👩‍🏫' : '🙂');
+  const drawChosen = () => {
+    clear(chosen);
+    if (!picked.size) chosen.append(h('span', { class: 'muted small', text: '아직 고른 사람이 없어요' }));
+    for (const u of picked.values()) {
+      chosen.append(h('span', { class: 'chip on' }, `${icon(u)} ${u.name} `, h('span', { class: 'picker-id', text: `@${u.username}` }),
+        h('button', { class: 'picker-x', text: '✕', title: '빼기', onclick: () => toggle(u) })));
+    }
+    clear(quick);
+    quick.append(...friends.map((f) => h('button', { class: `chip ${picked.has(f.username) ? 'on' : ''}`, text: `${icon(f)} ${f.name}`, title: `@${f.username}`, onclick: () => toggle(f) })));
+  };
+  const toggle = (u, force) => {
+    if (picked.has(u.username) && force !== true) picked.delete(u.username);
+    else picked.set(u.username, { username: u.username, name: u.name || u.username, role: u.role });
+    drawChosen(); onChange?.([...picked.keys()]);
+  };
+  let found = [];
+  let seq = 0;
+  const search = debounce(async () => {
+    const w = input.value.trim();
+    const my = ++seq;
+    if (!w) { found = []; clear(results); return; }
+    let users = [];
+    try { users = (await get(`/api/users/search?q=${encodeURIComponent(w)}`)).users; } catch { /* 오프라인 */ }
+    if (my !== seq) return;
+    const lw = w.toLowerCase();
+    found = users.sort((a, b) => (b.username.toLowerCase() === lw) - (a.username.toLowerCase() === lw));
+    clear(results);
+    if (!found.length) { results.append(h('div', { class: 'muted small picker-empty', text: `'${w}' 에 맞는 사람이 없어요` })); return; }
+    results.append(...found.map((u) => h('button', { class: 'picker-item', onclick: () => { toggle(u, true); input.value = ''; found = []; clear(results); input.focus(); } },
+      h('span', { text: `${icon(u)} ${u.name}` }), h('span', { class: 'picker-id', text: `@${u.username}` }),
+      picked.has(u.username) ? h('span', { class: 'badge ok', text: '골랐음' }) : null)));
+  }, 200);
+  input.addEventListener('input', search);
+  input.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const w = input.value.trim().toLowerCase();
+    const hit = found.find((u) => u.username.toLowerCase() === w) || (found.length === 1 ? found[0] : null);
+    if (hit) { toggle(hit, true); input.value = ''; found = []; clear(results); }
+  });
+  for (const u of initial) picked.set(u.username, { username: u.username, name: u.name || u.username, role: u.role });
+  drawChosen();
+  return {
+    el: h('div', { class: 'picker' }, chosen, input, results, friends.length ? h('div', { class: 'muted small', text: '친구' }) : null, quick),
+    get usernames() { return [...picked.keys()]; },
+  };
+}
+
 async function shareDialog(wb) {
   const friends = await loadFriends();
   const vis = h('div', { class: 'radio-col' }, [['private', '🔒 나만 보기'], ['users', '👥 고른 사람에게 공유'], ['public', '🌐 전체 공개 (누구나 보고 풀 수 있음)']].map(([v, l]) =>
     h('label', { class: 'check' }, h('input', { type: 'radio', name: 'vis', value: v, checked: wb.visibility === v }), l)));
-  const users = h('input', { value: (wb.sharedWith || []).join(', '), placeholder: '아이디들 (쉼표로)' });
-  const quick = h('div', { class: 'chips' }, friends.map((f) => h('button', { class: 'chip', text: `+ ${f.name}`, onclick: () => {
-    const set = new Set(users.value.split(/[,\s]+/).filter(Boolean));
-    set.add(f.username);
-    users.value = [...set].join(', ');
-    vis.querySelector('[value=users]').checked = true;
-  } })));
-  modal('공유 설정', h('div', {}, vis, h('label', { class: 'field' }, '공유할 사람', users), quick,
+  const users = userPicker({ initial: wb.sharedUsers || [], friends, onChange: (list) => { if (list.length) vis.querySelector('[value=users]').checked = true; } });
+  modal('공유 설정', h('div', {}, vis, h('div', { class: 'field' }, '공유할 사람', users.el),
     h('p', { class: 'muted small', text: '공유받은 사람은 문제를 풀 수 있지만 고칠 수는 없습니다. 각자의 풀이 기록은 따로 저장됩니다.' })), [
     { label: '취소' },
     { label: '저장', kind: 'primary', onClick: async () => {
       const v = vis.querySelector('input:checked').value;
-      const r = await put(`/api/workbooks/${wb.id}/sharing`, { visibility: v, users: users.value });
+      const r = await put(`/api/workbooks/${wb.id}/sharing`, { visibility: v, users: users.usernames });
       if (r.missing.length) toast(`없는 아이디: ${r.missing.join(', ')}`, { kind: 'error' });
       else toast('저장했어요');
       route();
@@ -307,6 +358,35 @@ async function createRoom(wb) {
   if (!title) return;
   const r = await post('/api/rooms', { workbookId: wb.id, title });
   go(`#/room/${r.room.code}`);
+}
+
+// ---------- 관리자: 회원 목록 ----------
+async function viewAdminUsers(el) {
+  if (!state.me.isAdmin) { el.append(h('p', { class: 'muted', text: '관리자만 볼 수 있습니다.' })); return; }
+  const { users } = await get('/api/admin/users');
+  const day = (ms) => { const d = new Date(ms); return `${d.getFullYear()}.${d.getMonth() + 1}.${d.getDate()}`; };
+  const q = h('input', { type: 'search', placeholder: '아이디·이름으로 찾기' });
+  const sum = h('p', { class: 'muted' });
+  const list = h('div', { class: 'list' });
+  const draw = () => {
+    const w = q.value.trim().toLowerCase();
+    const shown = users.filter((u) => !w || u.username.toLowerCase().includes(w) || u.name.toLowerCase().includes(w));
+    const teachers = users.filter((u) => u.role === 'teacher').length;
+    sum.textContent = `전체 ${users.length}명 (학생 ${users.length - teachers} · 선생님·부모님 ${teachers}) · 지금 접속 ${users.filter((u) => u.online).length}명${w ? ` · 찾은 회원 ${shown.length}명` : ''}`;
+    clear(list);
+    list.append(...shown.map((u) => h('div', { class: 'list-row' },
+      h('div', { class: 'grow' },
+        h('strong', { text: u.name }), ' ', h('span', { class: 'muted', text: `@${u.username}` }), ' ',
+        u.isAdmin ? h('span', { class: 'badge ok', text: '관리자' }) : null,
+        h('span', { class: 'badge', text: u.role === 'teacher' ? '👩‍🏫 선생님·부모님' : '학생' }),
+        u.online ? h('span', { class: 'badge live', text: '접속 중' }) : null,
+        h('div', { class: 'muted small mono', text: `가입 ${day(u.createdAt)} · 마지막 접속 ${u.lastActive ? fmtTime(u.lastActive) : '-'} · 문제집 ${u.workbooks}권 · 푼 기록 ${u.attempts}개` })))));
+    if (!shown.length) list.append(h('p', { class: 'muted', text: '없어요.' }));
+  };
+  q.oninput = draw;
+  el.append(h('div', { class: 'page-head' }, h('h1', { text: '👥 가입한 회원' }), h('a', { class: 'btn small', href: '#/settings', text: '← 설정' })),
+    h('label', { class: 'field' }, q), sum, list);
+  draw();
 }
 
 // ---------- 설정 ----------
@@ -333,6 +413,9 @@ async function viewSettings(el) {
       h('details', {}, h('summary', { text: '비밀번호 바꾸기' }), cur, npw, h('button', { class: 'btn', text: '바꾸기', onclick: async () => {
         try { await patch('/api/me', { currentPassword: cur.value, newPassword: npw.value }); toast('바꿨어요. 다른 기기는 다시 로그인해야 합니다'); cur.value = npw.value = ''; } catch (e) { toast(e.message, { kind: 'error' }); }
       } }))),
+
+    me.isAdmin ? h('section', { class: 'card' }, h('h2', { text: '👑 관리자' }),
+      h('a', { class: 'btn', href: '#/admin/users', text: '👥 가입한 회원 목록 보기' })) : null,
 
     h('section', { class: 'card', id: 'claude' }, h('h2', { text: '🤖 Claude 연결 (커넥터)' }),
       h('p', { text: 'Claude 에 풀고를 커넥터로 한 번 연결해 두면, Claude 앱·웹·PC 에서 "이 문제 모르겠어" 라고만 해도 Claude 가 지금 푸는 문제와 손글씨 노트를 직접 보고 설명을 이 앱 화면으로 보내 줍니다. 비슷한 문제나 문제집도 만들어 넣어 줍니다. 각자 자기 Claude 계정(구독)으로 쓰므로 API 요금이 없습니다.' }),
