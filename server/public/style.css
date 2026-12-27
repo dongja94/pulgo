@@ -37,6 +37,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--brand-l); b
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
 .chip { border: 1px solid var(--line); background: #fff; border-radius: 99px; padding: 6px 12px; cursor: pointer; font-size: .9rem; }
 .chip:hover { border-color: var(--brand); }
+.chip.on { background: var(--brand); border-color: var(--brand); color: #fff; }
 .field { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; font-size: .92rem; color: var(--muted); }
 .field > input, .field > select, .field > textarea { color: var(--ink); font-size: 1rem; }
 .check { display: flex; gap: 8px; align-items: center; padding: 6px 0; cursor: pointer; }

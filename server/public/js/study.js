@@ -178,7 +178,8 @@ export async function viewStudy(el, { wbId, itemId }) {
       h('div', { class: 'answer-actions' }, submitBtn,
         item.hintCount ? h('button', { class: 'btn', text: `💡 힌트 (${item.hintCount})`, onclick: (e) => showHint(e.target) }) : null,
         h('button', { class: 'btn', text: '정답 보기', onclick: () => reveal() }),
-        h('button', { class: 'btn', text: '✨ 비슷한 문제', onclick: () => similarDialog() })),
+        h('button', { class: 'btn', text: '✨ 비슷한 문제', onclick: () => similarDialog() }),
+        h('button', { class: 'btn', text: '📤 문제 공유', onclick: () => shareItem() })),
       hintBox, result);
 
     async function showHint(btn) {
@@ -371,7 +372,7 @@ export async function viewStudy(el, { wbId, itemId }) {
         wb.comments[item.id] = (wb.comments[item.id] || 0) + 1;
         load();
       } }),
-      h('button', { class: 'btn', text: '대화방에 문제 공유', onclick: () => shareItem() }))));
+      item.kind === 'problem' ? h('button', { class: 'btn', text: '📤 이 문제 공유', onclick: () => shareItem() }) : '')));
     async function load() {
       const r = await get(`/api/workbooks/${wb.id}/comments?itemId=${item.id}`);
       clear(list);
@@ -392,16 +393,37 @@ export async function viewStudy(el, { wbId, itemId }) {
       mdEl(c.text));
   }
 
+  // 공유 단위는 문제집: 이 문제 하나만 담은 새 문제집을 만들어 고른 사람에게 공유한다
   async function shareItem() {
-    const r = await get('/api/chats');
-    if (!r.chats.length) { toast('대화방이 없습니다. 친구와 대화를 먼저 시작하세요'); return; }
-    const sel = h('select', {}, r.chats.map((c) => h('option', { value: c.id, text: `${c.kind === 'room' ? '👥' : '💬'} ${c.name}` })));
+    const [friends, chats] = await Promise.all([loadFriends(), get('/api/chats').then((r) => r.chats).catch(() => [])]);
+    const picked = new Set();
+    const users = h('input', { placeholder: '아이디들 (쉼표로)' });
+    const sync = () => { users.value = [...picked].join(', '); };
+    const chips = h('div', { class: 'chips' }, friends.map((f) => {
+      const b = h('button', { class: 'chip', text: `${f.role === 'teacher' ? '👩‍🏫' : '🙂'} ${f.name}`, onclick: () => {
+        if (picked.has(f.username)) picked.delete(f.username); else picked.add(f.username);
+        b.classList.toggle('on', picked.has(f.username));
+        sync();
+      } });
+      return b;
+    }));
+    users.addEventListener('input', () => { picked.clear(); users.value.split(/[,\s]+/).filter(Boolean).forEach((n) => picked.add(n)); });
+    const chat = h('select', {}, h('option', { value: '', text: '보내지 않음' }),
+      chats.map((c) => h('option', { value: c.id, text: `${c.kind === 'room' ? '👥' : '💬'} ${c.name}` })));
+    const title = h('input', { value: `${item.title || '문제'} · ${wb.title}`.slice(0, 120) });
     const msg = h('input', { placeholder: '함께 보낼 말 (선택)' });
-    modal('대화방에 문제 공유', h('div', {}, h('label', { class: 'field' }, '대화방', sel), h('label', { class: 'field' }, '메시지', msg)), [
+    modal('📤 이 문제 공유', h('div', {},
+      h('p', { class: 'muted small', text: '이 문제 하나만 담은 새 문제집을 만들어 고른 사람에게 공유해요. (개념은 빼고 문제·정답·해설·힌트만 담겨요)' }),
+      h('label', { class: 'field' }, '공유할 사람', users), friends.length ? chips : '',
+      h('label', { class: 'field' }, '대화방에도 보내기 (그 방 사람 모두에게 공유)', chat),
+      h('label', { class: 'field' }, '새 문제집 이름', title),
+      h('label', { class: 'field' }, '메시지', msg)), [
       { label: '취소' },
-      { label: '보내기', kind: 'primary', onClick: async () => {
-        await post(`/api/chats/${sel.value}/messages`, { text: msg.value, kind: 'item', data: { workbookId: wb.id, itemId: item.id, title: item.title } });
-        toast('공유했습니다');
+      { label: '공유하기', kind: 'primary', onClick: async () => {
+        try {
+          const r = await post(`/api/items/${item.id}/share`, { users: users.value, chatId: chat.value || null, title: title.value, text: msg.value });
+          toast(`${r.sharedWith.join(', ')} 님에게 공유했어요${r.missing.length ? ` (없는 아이디: ${r.missing.join(', ')})` : ''}`, { action: '열기', onAction: () => go(`#/w/${r.workbook.id}`) });
+        } catch (e) { toast(e.message, { kind: 'error' }); return false; }
       } },
     ]);
   }

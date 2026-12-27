@@ -6,6 +6,7 @@ import { db, DATA, now, tx } from './db.js';
 import { fail, clean, int, readRaw } from './http.js';
 import { userByName } from './auth.js';
 import { live } from './live.js';
+import { postMessage } from './social.js';
 
 const VIS = ['private', 'users', 'public'];
 const KINDS = ['concept', 'problem'];
@@ -93,6 +94,9 @@ const q = {
 
   insertAsset: db.prepare('INSERT INTO assets (name, user_id, mime, size, created_at) VALUES (?, ?, ?, ?, ?)'),
   asset: db.prepare('SELECT * FROM assets WHERE name = ?'),
+
+  chatMember: db.prepare('SELECT 1 FROM chat_members WHERE chat_id = ? AND user_id = ?'),
+  chatMembers: db.prepare('SELECT u.id, u.username FROM chat_members m JOIN users u ON u.id = m.user_id WHERE m.chat_id = ?'),
 };
 
 // ---------- 권한 ----------
@@ -474,6 +478,41 @@ export function workbookRoutes(r) {
     const j = dir === 'up' ? k - 1 : k + 1;
     if (j >= 0 && j < list.length) tx(() => { q.setItemOrd.run(list[j].ord, it.unit_id, it.id); q.setItemOrd.run(list[k].ord, it.unit_id, list[j].id); });
     return { ok: true };
+  });
+
+  // 문제 하나 공유: 공유 단위는 문제집이라, 그 문제 하나만 담은 새 문제집을 만들어 고른 사람(·대화방 사람들)에게 공유한다
+  r.post('/api/items/:id/share', async (c) => {
+    const { it, w } = readableItem(c.auth, c.p.id);
+    if (it.kind !== 'problem') fail(400, '문제만 공유할 수 있습니다');
+    const b = await c.body();
+    const me = c.auth.user;
+    const ids = new Map(); // user id → username
+    const missing = [];
+    const names = (Array.isArray(b.users) ? b.users : String(b.users || '').split(/[,\s]+/)).map((s) => String(s).trim()).filter(Boolean);
+    for (const n of names.slice(0, 200)) { const u = userByName(n); if (u) ids.set(u.id, u.username); else missing.push(n); }
+    let chatId = int(b.chatId);
+    if (chatId) {
+      if (!q.chatMember.get(chatId, me.id)) fail(404, '대화방이 없습니다');
+      for (const m of q.chatMembers.all(chatId)) ids.set(m.id, m.username);
+    }
+    ids.delete(me.id);
+    if (!ids.size) fail(400, missing.length ? `없는 아이디: ${missing.join(', ')}` : '공유할 사람을 고르세요');
+    const d = parse(it.data, {});
+    const title = clean(b.title, 120) || `${it.title || '문제'} · ${w.title}`.slice(0, 120);
+    const spec = {
+      title, subject: w.subject, grade: w.grade, cover: w.cover,
+      description: `${me.name} 님이 「${w.title}」에서 공유한 문제`,
+      units: [{ title: it.unit_title || '문제', items: [{ kind: 'problem', section: 'main', title: it.title, body: it.body, ...d }] }],
+    };
+    const wbId = createWorkbook(me.id, spec, `share:${w.id}:${it.id}`);
+    tx(() => {
+      q.setVis.run('users', now(), wbId);
+      for (const uid of ids.keys()) q.addShare.run(wbId, uid);
+    });
+    const newItem = q.itemsOfWb.all(wbId, 0)[0];
+    for (const uid of ids.keys()) live.toUser(uid, 'workbook-shared', { workbookId: wbId, title, by: me.name });
+    if (chatId) postMessage(chatId, me.id, 'item', clean(b.text, 4000), { workbookId: wbId, itemId: newItem.id, title: it.title || title });
+    return { workbook: wbOut(q.wb.get(wbId), c.auth), itemId: newItem.id, sharedWith: [...ids.values()], missing };
   });
 
   // 정답·해설 보기 (제출하지 않고)

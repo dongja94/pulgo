@@ -259,6 +259,28 @@ await step('풀이 공유: 대화방으로 보내기 + 질문에 풀이로 답�
   await assert.rejects(api(A, 'POST', '/api/solutions', { questionId: 99999, strokes }));
 });
 
+await step('문제 하나 공유: 문제 1개짜리 문제집으로', async () => {
+  const priv = await api(A, 'POST', '/api/workbooks', { title: '원본', units: [{ title: '단원', items: [
+    { kind: 'concept', title: '개념', body: '설명' },
+    { kind: 'problem', section: 'test', title: '공유할 문제', body: '1+1?', type: 'short', answer: '2', explanation: '더하기', hints: ['손가락'] }] }] });
+  const src = priv.workbook.units[0].items[1];
+  await assert.rejects(api(A, 'POST', `/api/items/${src.id}/share`, { users: [] }));
+  await assert.rejects(api(A, 'POST', `/api/items/${priv.workbook.units[0].items[0].id}/share`, { users: ['bob'] })); // 개념은 안 됨
+  const r = await api(A, 'POST', `/api/items/${src.id}/share`, { chatId, users: 'nobody', text: '이거 풀어 봐' });
+  assert.deepEqual(r.sharedWith, ['bob']);
+  assert.deepEqual(r.missing, ['nobody']);
+  await assert.rejects(api(B, 'GET', `/api/workbooks/${priv.workbook.id}`)); // 원본은 여전히 비공개
+  const got = (await api(B, 'GET', `/api/workbooks/${r.workbook.id}`)).workbook;
+  assert.equal(got.counts.problems, 1);
+  assert.equal(got.counts.concepts, 0);
+  assert.equal(got.units[0].items[0].section, 'main');
+  const sol = await api(B, 'GET', `/api/items/${r.itemId}/solution`);
+  assert.equal(sol.answer, '2');
+  assert.equal((await api(B, 'POST', `/api/items/${r.itemId}/attempts`, { answer: '2' })).correct, 1);
+  const msgs = (await api(B, 'GET', `/api/chats/${chatId}/messages`)).messages;
+  assert.equal(msgs.at(-1).data.workbookId, r.workbook.id);
+});
+
 sa?.close();
 srv.kill();
 await new Promise((r) => srv.once('exit', r));

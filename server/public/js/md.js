@@ -37,6 +37,8 @@ export function md(text) {
   s = s.replace(/\\\[([\s\S]+?)\\\]/g, (_, m) => keep(renderMath(m.trim(), true)));
   s = s.replace(/\\\(([\s\S]+?)\\\)/g, (_, m) => keep(renderMath(m.trim(), false)));
   s = s.replace(/(^|[^\\$])\$([^\s$](?:[^$\n]*?[^\s$])?)\$(?!\d)/g, (_, pre, m) => pre + keep(renderMath(m, false)));
+  // 밑줄은 허용 (국어·영어의 '밑줄 친 부분'). 속성 없는 <u></u> 만
+  s = s.replace(/<(\/?)u>/gi, (_, close) => keep(close ? '</u>' : '<u>'));
   let html = marked.parse(s);
   html = html.replace(/\uE000(\d+)\uE001/g, (_, i) => store[Number(i)]);
   return html;
