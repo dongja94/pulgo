@@ -1,0 +1,228 @@
+// 문제집 편집기: 단원·개념·문제·종합테스트 편집, 그림 넣기, 수식 미리보기, AI 로 문제 만들기
+import { api, get, post, patch, del } from './api.js';
+import { h, clear, toast, modal, ask, confirmBox, debounce } from './util.js';
+import { md, mdEl } from './md.js';
+import { aiConf, sendToClaude, connectorPrompt, makeProblemsWithApi } from './ai.js';
+import { go } from './app.js';
+import { itemIcon } from './study.js';
+
+export async function viewEditor(el, { id }) {
+  el.classList.add('full');
+  let wb = (await get(`/api/workbooks/${id}`)).workbook;
+  if (!wb.canEdit) { el.append(h('div', { class: 'empty', text: '이 문제집은 고칠 수 없습니다.' })); return; }
+  let curId = null;
+  const tree = h('div', { class: 'ed-tree' });
+  const form = h('section', { class: 'ed-form' });
+  el.append(h('div', { class: 'editor' },
+    h('div', { class: 'study-top' }, h('a', { class: 'btn small', href: `#/w/${wb.id}`, text: '← 문제집' }), h('strong', { text: `✏️ ${wb.title} 편집` }), h('span', { class: 'grow' }),
+      h('button', { class: 'btn small', text: '문제집 정보', onclick: () => metaDialog() }),
+      h('a', { class: 'btn small primary', href: `#/s/${wb.id}`, text: '▶ 풀어 보기' })),
+    h('div', { class: 'ed-main' }, h('aside', { class: 'ed-side' }, tree), form)));
+
+  async function reload() {
+    wb = (await get(`/api/workbooks/${wb.id}`)).workbook;
+    drawTree();
+  }
+
+  function drawTree() {
+    clear(tree);
+    for (const u of wb.units) {
+      const order = { main: 0, test: 1, extra: 2 };
+      const items = [...u.items].filter((x) => !x.personal).sort((a, b) => order[a.section] - order[b.section] || 0);
+      tree.append(h('div', { class: 'ed-unit' },
+        h('div', { class: 'ed-unit-head' },
+          h('strong', { class: 'grow', text: u.title }),
+          h('button', { class: 'icon-btn', title: '위로', text: '↑', onclick: () => moveUnit(u, 'up') }),
+          h('button', { class: 'icon-btn', title: '아래로', text: '↓', onclick: () => moveUnit(u, 'down') }),
+          h('button', { class: 'icon-btn', title: '단원 이름·요약', text: '✏', onclick: () => editUnit(u) }),
+          h('button', { class: 'icon-btn', title: '단원 지우기', text: '🗑', onclick: () => dropUnit(u) })),
+        items.map((it) => h('div', { class: `ed-item ${it.id === curId ? 'on' : ''}`, onclick: () => openItem(it.id) },
+          h('span', { text: itemIcon(it) }), h('span', { class: 'grow', text: it.title || '(제목 없음)' }),
+          it.author === 'ai' ? h('span', { class: 'small', text: '🤖' }) : null,
+          h('button', { class: 'icon-btn small', text: '↑', onclick: (e) => { e.stopPropagation(); moveItem(it, 'up'); } }),
+          h('button', { class: 'icon-btn small', text: '↓', onclick: (e) => { e.stopPropagation(); moveItem(it, 'down'); } }))),
+        h('div', { class: 'ed-add' },
+          h('button', { class: 'btn small', text: '+ 개념', onclick: () => addItem(u, { kind: 'concept', title: '새 개념', body: '' }) }),
+          h('button', { class: 'btn small', text: '+ 문제', onclick: () => addItem(u, { kind: 'problem', type: 'choice', title: '새 문제', body: '', choices: ['', '', '', ''], answer: '1' }) }),
+          h('button', { class: 'btn small', text: '+ 종합테스트', onclick: () => addItem(u, { kind: 'problem', section: 'test', type: 'choice', title: '[종합] 새 문제', body: '', choices: ['', '', '', ''], answer: '1' }) }),
+          h('button', { class: 'btn small ai', text: '🤖 AI 문제', onclick: () => aiDialog(u) }))));
+    }
+    tree.append(h('button', { class: 'btn', text: '＋ 단원 추가', onclick: async () => {
+      const t = await ask('단원 추가', { label: '단원 이름', value: `${wb.units.length + 1}단원` });
+      if (!t) return;
+      await post(`/api/workbooks/${wb.id}/units`, { title: t });
+      reload();
+    } }));
+  }
+
+  async function moveUnit(u, dir) { await post(`/api/units/${u.id}/move`, { dir }); reload(); }
+  async function moveItem(it, dir) { await post(`/api/items/${it.id}/move`, { dir }); reload(); }
+  async function editUnit(u) {
+    const title = h('input', { value: u.title });
+    const summary = h('textarea', { rows: 3, value: u.summary || '' });
+    modal('단원', h('div', {}, h('label', { class: 'field' }, '이름', title), h('label', { class: 'field' }, '요약 (선택)', summary)), [
+      { label: '취소' }, { label: '저장', kind: 'primary', onClick: async () => { await patch(`/api/units/${u.id}`, { title: title.value, summary: summary.value }); reload(); } }]);
+  }
+  async function dropUnit(u) {
+    if (!(await confirmBox('단원 지우기', `"${u.title}" 와 안의 항목 ${u.items.length}개를 지울까요?`, '지우기'))) return;
+    await del(`/api/units/${u.id}`);
+    reload();
+  }
+  async function addItem(u, spec) {
+    const r = await post(`/api/units/${u.id}/items`, spec);
+    await reload();
+    openItem(r.item.id);
+  }
+
+  // ----- 항목 편집 -----
+  async function openItem(itemId) {
+    curId = itemId;
+    drawTree();
+    const { item } = await get(`/api/items/${itemId}`);
+    clear(form);
+    const title = h('input', { value: item.title });
+    const section = h('select', {}, [['main', '본문'], ['test', '🏁 종합테스트'], ['extra', '✨ 추가문제']].map(([v, l]) => h('option', { value: v, text: l, selected: item.section === v })));
+    const body = h('textarea', { class: 'ed-body', rows: 10, value: item.body, placeholder: '마크다운으로 씁니다. 수식은 $x^2$ 또는 $$\\frac{a}{b}$$' });
+    const preview = h('div', { class: 'md ed-preview' });
+    const upd = debounce(() => { preview.innerHTML = md(body.value); }, 250);
+    body.addEventListener('input', upd);
+    upd.flush();
+    const imgBtn = h('button', { class: 'btn small', text: '🖼 그림 넣기', onclick: () => uploadImage(body, upd) });
+    form.append(h('div', { class: 'ed-row' }, h('span', { class: 'badge', text: item.kind === 'concept' ? '📖 개념 설명' : '✏️ 문제' }), h('span', { class: 'grow' }),
+      h('button', { class: 'btn small danger', text: '🗑 지우기', onclick: async () => {
+        if (!(await confirmBox('지우기', '이 항목을 지울까요?', '지우기'))) return;
+        await del(`/api/items/${item.id}`);
+        curId = null;
+        clear(form);
+        reload();
+      } })),
+    h('label', { class: 'field' }, '제목', title),
+    item.kind === 'problem' ? h('label', { class: 'field' }, '구분', section) : '',
+    h('div', { class: 'field' }, h('div', { class: 'row' }, h('span', { text: item.kind === 'concept' ? '설명' : '문제' }), h('span', { class: 'grow' }), imgBtn), body),
+    h('div', { class: 'field' }, h('span', { class: 'muted small', text: '미리보기' }), preview));
+
+    let getProblem = () => ({});
+    if (item.kind === 'problem') {
+      const type = h('select', {}, [['choice', '객관식'], ['short', '단답형'], ['essay', '서술형']].map(([v, l]) => h('option', { value: v, text: l, selected: item.type === v })));
+      const choiceBox = h('div', { class: 'ed-choices' });
+      let choices = [...(item.choices || [])];
+      const answerBox = h('div');
+      let answerEl;
+      const explanation = h('textarea', { rows: 5, value: item.explanation || '', placeholder: '풀이 과정 (마크다운·수식)' });
+      const hints = h('textarea', { rows: 3, value: (item.hints || []).join('\n'), placeholder: '한 줄에 힌트 하나' });
+      const drawChoices = () => {
+        clear(choiceBox);
+        if (type.value !== 'choice') return;
+        choices.forEach((c, i) => choiceBox.append(h('div', { class: 'row' }, h('span', { text: '①②③④⑤⑥⑦⑧⑨⑩'[i] }),
+          h('input', { class: 'grow', value: c, oninput: (e) => { choices[i] = e.target.value; } }),
+          h('button', { class: 'icon-btn', text: '✕', onclick: () => { choices.splice(i, 1); drawChoices(); drawAnswer(); } }))));
+        if (choices.length < 10) choiceBox.append(h('button', { class: 'btn small', text: '+ 보기', onclick: () => { choices.push(''); drawChoices(); drawAnswer(); } }));
+      };
+      const drawAnswer = () => {
+        const prev = answerEl ? answerEl.value : item.answer;
+        clear(answerBox);
+        if (type.value === 'choice') answerEl = h('select', {}, choices.map((_, i) => h('option', { value: String(i + 1), text: `${'①②③④⑤⑥⑦⑧⑨⑩'[i]} 번`, selected: String(i + 1) === String(prev) })));
+        else if (type.value === 'short') answerEl = h('input', { value: prev || '', placeholder: '정답 (여러 표현을 인정하려면 | 로: 3|셋|3개)' });
+        else answerEl = h('textarea', { rows: 3, value: prev || '', placeholder: '모범 답안' });
+        answerBox.append(h('label', { class: 'field' }, '정답', answerEl));
+      };
+      type.addEventListener('change', () => { drawChoices(); drawAnswer(); });
+      drawChoices();
+      drawAnswer();
+      form.append(h('label', { class: 'field' }, '유형', type), choiceBox, answerBox,
+        h('label', { class: 'field' }, '해설', explanation), h('label', { class: 'field' }, '힌트', hints));
+      getProblem = () => ({
+        type: type.value, choices: type.value === 'choice' ? choices.map((c) => c.trim()).filter(Boolean) : [],
+        answer: answerEl.value, explanation: explanation.value, hints: hints.value.split('\n').map((x) => x.trim()).filter(Boolean), section: section.value,
+      });
+    }
+    form.append(h('div', { class: 'row' }, h('button', { class: 'btn primary big', text: '저장', onclick: async () => {
+      try {
+        await patch(`/api/items/${item.id}`, { title: title.value, body: body.value, ...getProblem() });
+        toast('저장했어요');
+        reload();
+      } catch (e) { toast(e.message, { kind: 'error' }); }
+    } })));
+  }
+
+  function uploadImage(textarea, upd) {
+    const f = h('input', { type: 'file', accept: 'image/*' });
+    f.onchange = async () => {
+      const file = f.files[0];
+      if (!file) return;
+      try {
+        const r = await api('POST', '/api/assets', file, { headers: { 'content-type': file.type } });
+        const s = textarea.selectionStart;
+        const tag = `\n![그림](${r.url})\n`;
+        textarea.value = textarea.value.slice(0, s) + tag + textarea.value.slice(s);
+        upd.flush();
+      } catch (e) { toast(e.message, { kind: 'error' }); }
+    };
+    f.click();
+  }
+
+  function metaDialog() {
+    const title = h('input', { value: wb.title });
+    const subject = h('input', { value: wb.subject, placeholder: '예: 수학' });
+    const grade = h('input', { value: wb.grade, placeholder: '예: 중1' });
+    const cover = h('input', { value: wb.cover, maxlength: 4, class: 'emoji-input' });
+    const desc = h('textarea', { rows: 4, value: wb.description });
+    modal('문제집 정보', h('div', {}, h('label', { class: 'field' }, '제목', title),
+      h('div', { class: 'row' }, h('label', { class: 'field grow' }, '과목', subject), h('label', { class: 'field grow' }, '학년', grade), h('label', { class: 'field' }, '표지', cover)),
+      h('label', { class: 'field' }, '소개', desc)), [
+      { label: '취소' },
+      { label: '저장', kind: 'primary', onClick: async () => { await patch(`/api/workbooks/${wb.id}`, { title: title.value, subject: subject.value, grade: grade.value, cover: cover.value, description: desc.value }); reload(); toast('저장했어요'); } },
+    ]);
+  }
+
+  // ----- AI 로 단원 문제 만들기 -----
+  async function aiDialog(u) {
+    const n = h('select', {}, [3, 5, 8].map((v) => h('option', { value: v, text: `${v}개`, selected: v === 5 })));
+    const sec = h('select', {}, h('option', { value: 'main', text: '본문 문제' }), h('option', { value: 'test', text: '🏁 종합테스트' }));
+    const req = h('textarea', { rows: 3, placeholder: '예: 개념마다 1~2문제, 객관식 위주, 마지막은 서술형' });
+    const how = h('select', {}, aiConf.hasKey ? h('option', { value: 'api', text: '⚡ 내 API 키로 바로 만들기' }) : null, h('option', { value: 'claude', text: '🤖 Claude 앱·웹에 부탁 (커넥터)' }));
+    modal(`🤖 "${u.title}" 문제 만들기`, h('div', {},
+      h('p', { class: 'muted', text: '이 단원의 개념 설명과 문제를 참고해서 새 문제를 만듭니다. 교재를 참고하려면 Claude 앱에 교재 사진을 함께 올리고 "Claude 에게 부탁" 을 쓰세요.' }),
+      h('div', { class: 'row' }, h('label', { class: 'field' }, '개수', n), h('label', { class: 'field' }, '넣을 곳', sec), h('label', { class: 'field grow' }, '방법', how)),
+      h('label', { class: 'field' }, '요청', req)), [
+      { label: '취소' },
+      { label: '만들기', kind: 'primary', onClick: async (close) => {
+        if (how.value === 'claude') {
+          toast(sendToClaude(connectorPrompt.unitProblems(u.id, n.value, [sec.value === 'test' ? '종합테스트(section "test")로' : '', req.value].filter(Boolean).join(', '))), { ms: 6000 });
+          return;
+        }
+        close();
+        const wait = modal('문제를 만드는 중…', h('p', { text: 'Claude 가 문제를 만들고 있어요.' }), []);
+        try {
+          const source = u.items.filter((x) => !x.personal).map((x) => `[${x.kind === 'concept' ? '개념' : '문제'}] ${x.title}\n${x.body}${x.choices?.length ? `\n${x.choices.map((c, i) => `${i + 1}) ${c}`).join('\n')}` : ''}`).join('\n\n') || u.title;
+          const probs = await makeProblemsWithApi({ source: `단원: ${u.title}\n${u.summary || ''}\n\n${source}`, n: Number(n.value), request: req.value });
+          wait.close();
+          preview(u, probs, sec.value);
+        } catch (e) { wait.close(); toast(e.message, { kind: 'error' }); }
+        return false;
+      } },
+    ]);
+  }
+
+  function preview(u, probs, section) {
+    const checks = probs.map(() => h('input', { type: 'checkbox', checked: true }));
+    modal(`만든 문제 ${probs.length}개`, h('div', { class: 'ai-preview' }, probs.map((p, i) => h('div', { class: 'ai-prob' },
+      h('label', { class: 'check' }, checks[i], h('strong', { text: p.title })),
+      mdEl(p.body),
+      p.choices?.length ? h('ol', {}, p.choices.map((c) => h('li', { html: md(c) }))) : null,
+      h('p', { class: 'small' }, h('b', { text: '정답: ' }), p.answer),
+      h('details', {}, h('summary', { text: '해설' }), mdEl(p.explanation || ''))))), [
+      { label: '취소' },
+      { label: '고른 문제 넣기', kind: 'primary', onClick: async () => {
+        const items = probs.filter((_, i) => checks[i].checked).map((p) => ({ ...p, section }));
+        if (!items.length) return;
+        await post(`/api/units/${u.id}/items/bulk`, { items, author: 'ai', personal: false });
+        toast(`${items.length}개를 넣었어요`);
+        reload();
+      } },
+    ], { wide: true });
+  }
+
+  drawTree();
+  return () => {};
+}

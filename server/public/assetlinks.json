@@ -1,0 +1,4 @@
+[{
+  "relation": ["delegate_permission/common.handle_all_urls"],
+  "target": { "namespace": "android_app", "package_name": "com.begent.pulgo", "sha256_cert_fingerprints": ["FA:D0:1A:F8:C1:0F:73:27:CB:01:E7:16:87:A7:D3:BE:A3:F4:C1:F1:89:17:32:52:31:A8:DB:D8:F3:0D:A0:5D"] }
+}]

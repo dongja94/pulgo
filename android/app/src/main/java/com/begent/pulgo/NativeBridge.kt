@@ -1,0 +1,50 @@
+package com.begent.pulgo
+
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.webkit.JavascriptInterface
+
+/**
+ * 웹앱에서 window.PulgoNative 로 부르는 다리.
+ * askClaude: 질문 글을 내 Claude 앱으로 보낸다(없으면 claude.ai). API 요금 없이 내 구독으로 쓴다.
+ */
+class NativeBridge(private val act: MainActivity) {
+    private val prefs = act.getSharedPreferences("pulgo", Context.MODE_PRIVATE)
+
+    @JavascriptInterface
+    fun askClaude(text: String) {
+        act.runOnUiThread {
+            val cm = act.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("풀고 질문", text))
+            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+            try {
+                act.startActivity(Intent(send).setPackage("com.anthropic.claude").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (_: ActivityNotFoundException) {
+                val url = "https://claude.ai/new" + if (text.length <= 6000) "?q=" + Uri.encode(text) else ""
+                act.openExternal(url)
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun openUrl(url: String) {
+        if (url.startsWith("https://") || url.startsWith("http://")) act.runOnUiThread { act.openExternal(url) }
+    }
+
+    @JavascriptInterface
+    fun notify(title: String, body: String) {
+        Notifier.show(act, title, body)
+    }
+
+    @JavascriptInterface
+    fun getToken(): String = prefs.getString("token", "") ?: ""
+
+    @JavascriptInterface
+    fun setToken(token: String) {
+        prefs.edit().putString("token", token).apply()
+    }
+}

@@ -1,0 +1,622 @@
+// 문제집: 권한, 단원·항목 편집, 위치 동기화, 풀이 노트, 제출 기록, 학습토론, 가져오기·내보내기
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { db, DATA, now, tx } from './db.js';
+import { fail, clean, int, readRaw } from './http.js';
+import { userByName } from './auth.js';
+import { live } from './live.js';
+
+const VIS = ['private', 'users', 'public'];
+const KINDS = ['concept', 'problem'];
+const SECTIONS = ['main', 'test', 'extra'];
+const TYPES = ['choice', 'short', 'essay'];
+const MAX_BODY = 30_000;
+
+const WB_COLS = 'w.*, u.username AS owner, u.name AS owner_name';
+const q = {
+  wb: db.prepare(`SELECT ${WB_COLS} FROM workbooks w JOIN users u ON u.id = w.owner_id WHERE w.id = ?`),
+  mine: db.prepare(`SELECT ${WB_COLS} FROM workbooks w JOIN users u ON u.id = w.owner_id WHERE w.owner_id = ? ORDER BY w.updated_at DESC`),
+  shared: db.prepare(`SELECT ${WB_COLS} FROM workbooks w JOIN users u ON u.id = w.owner_id
+    WHERE w.owner_id != :u AND (
+      (w.visibility = 'users' AND EXISTS (SELECT 1 FROM workbook_shares s WHERE s.workbook_id = w.id AND s.user_id = :u))
+      OR EXISTS (SELECT 1 FROM library l WHERE l.workbook_id = w.id AND l.user_id = :u AND w.visibility != 'private')
+      OR EXISTS (SELECT 1 FROM rooms r JOIN room_members m ON m.room_id = r.id WHERE r.workbook_id = w.id AND m.user_id = :u))
+    ORDER BY w.updated_at DESC`),
+  publicList: db.prepare(`SELECT ${WB_COLS} FROM workbooks w JOIN users u ON u.id = w.owner_id WHERE w.visibility = 'public' ORDER BY w.updated_at DESC LIMIT 300`),
+  isShared: db.prepare('SELECT 1 FROM workbook_shares WHERE workbook_id = ? AND user_id = ?'),
+  inRoom: db.prepare('SELECT 1 FROM rooms r JOIN room_members m ON m.room_id = r.id WHERE r.workbook_id = ? AND m.user_id = ? LIMIT 1'),
+  sharesOf: db.prepare('SELECT u.username FROM workbook_shares s JOIN users u ON u.id = s.user_id WHERE s.workbook_id = ? ORDER BY u.username'),
+  clearShares: db.prepare('DELETE FROM workbook_shares WHERE workbook_id = ?'),
+  addShare: db.prepare('INSERT OR IGNORE INTO workbook_shares (workbook_id, user_id) VALUES (?, ?)'),
+  inLibrary: db.prepare('SELECT 1 FROM library WHERE user_id = ? AND workbook_id = ?'),
+  addLibrary: db.prepare('INSERT OR IGNORE INTO library (user_id, workbook_id, created_at) VALUES (?, ?, ?)'),
+  dropLibrary: db.prepare('DELETE FROM library WHERE user_id = ? AND workbook_id = ?'),
+  insertWb: db.prepare(`INSERT INTO workbooks (owner_id, title, subject, grade, description, cover, visibility, origin, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, 'private', ?, ?, ?)`),
+  updateWb: db.prepare('UPDATE workbooks SET title = ?, subject = ?, grade = ?, description = ?, cover = ?, updated_at = ? WHERE id = ?'),
+  setVis: db.prepare('UPDATE workbooks SET visibility = ?, updated_at = ? WHERE id = ?'),
+  touchWb: db.prepare('UPDATE workbooks SET updated_at = ? WHERE id = ?'),
+  deleteWb: db.prepare('DELETE FROM workbooks WHERE id = ?'),
+  counts: db.prepare(`SELECT
+      (SELECT COUNT(*) FROM units WHERE workbook_id = :w) AS units,
+      (SELECT COUNT(*) FROM items i JOIN units n ON n.id = i.unit_id WHERE n.workbook_id = :w AND i.kind = 'problem' AND i.personal_user_id IS NULL) AS problems,
+      (SELECT COUNT(*) FROM items i JOIN units n ON n.id = i.unit_id WHERE n.workbook_id = :w AND i.kind = 'concept' AND i.personal_user_id IS NULL) AS concepts`),
+
+  units: db.prepare('SELECT * FROM units WHERE workbook_id = ? ORDER BY ord, id'),
+  unit: db.prepare('SELECT * FROM units WHERE id = ?'),
+  insertUnit: db.prepare('INSERT INTO units (workbook_id, ord, title, summary) VALUES (?, ?, ?, ?)'),
+  updateUnit: db.prepare('UPDATE units SET title = ?, summary = ? WHERE id = ?'),
+  setUnitOrd: db.prepare('UPDATE units SET ord = ? WHERE id = ?'),
+  deleteUnit: db.prepare('DELETE FROM units WHERE id = ?'),
+  maxUnitOrd: db.prepare('SELECT COALESCE(MAX(ord), 0) AS m FROM units WHERE workbook_id = ?'),
+
+  itemsOfWb: db.prepare(`SELECT i.* FROM items i JOIN units n ON n.id = i.unit_id WHERE n.workbook_id = ?
+    AND (i.personal_user_id IS NULL OR i.personal_user_id = ?) ORDER BY n.ord, n.id, i.ord, i.id`),
+  itemsOfUnit: db.prepare('SELECT * FROM items WHERE unit_id = ? AND (personal_user_id IS NULL OR personal_user_id = ?) ORDER BY ord, id'),
+  item: db.prepare('SELECT i.*, n.workbook_id, n.title AS unit_title FROM items i JOIN units n ON n.id = i.unit_id WHERE i.id = ?'),
+  insertItem: db.prepare(`INSERT INTO items (unit_id, ord, kind, section, title, body, data, personal_user_id, similar_to, author, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+  updateItem: db.prepare('UPDATE items SET kind = ?, section = ?, title = ?, body = ?, data = ?, updated_at = ? WHERE id = ?'),
+  setItemOrd: db.prepare('UPDATE items SET ord = ?, unit_id = ? WHERE id = ?'),
+  deleteItem: db.prepare('DELETE FROM items WHERE id = ?'),
+  maxItemOrd: db.prepare('SELECT COALESCE(MAX(ord), 0) AS m FROM items WHERE unit_id = ?'),
+
+  pos: db.prepare('SELECT * FROM positions WHERE user_id = ? AND workbook_id = ?'),
+  recentPos: db.prepare('SELECT * FROM positions WHERE user_id = ? ORDER BY updated_at DESC LIMIT 20'),
+  upsertPos: db.prepare(`INSERT INTO positions (user_id, workbook_id, item_id, device, updated_at) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT (user_id, workbook_id) DO UPDATE SET item_id = excluded.item_id, device = excluded.device, updated_at = excluded.updated_at`),
+
+  note: db.prepare('SELECT * FROM notes WHERE user_id = ? AND item_id = ?'),
+  upsertNote: db.prepare(`INSERT INTO notes (user_id, item_id, strokes, typed, has_image, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT (user_id, item_id) DO UPDATE SET strokes = excluded.strokes, typed = excluded.typed, has_image = excluded.has_image, updated_at = excluded.updated_at`),
+
+  insertAttempt: db.prepare('INSERT INTO attempts (user_id, item_id, answer, correct, strokes, duration_ms, room_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'),
+  attempt: db.prepare(`SELECT a.*, i.title AS item_title, i.kind, n.workbook_id, n.title AS unit_title, w.title AS workbook_title
+    FROM attempts a JOIN items i ON i.id = a.item_id JOIN units n ON n.id = i.unit_id JOIN workbooks w ON w.id = n.workbook_id WHERE a.id = ?`),
+  attemptsOf: db.prepare(`SELECT a.id, a.item_id, a.answer, a.correct, a.duration_ms, a.room_id, a.created_at, length(a.strokes) > 2 AS has_strokes,
+      i.title AS item_title, i.section, n.workbook_id, n.title AS unit_title, w.title AS workbook_title
+    FROM attempts a JOIN items i ON i.id = a.item_id JOIN units n ON n.id = i.unit_id JOIN workbooks w ON w.id = n.workbook_id
+    WHERE a.user_id = :u AND (:w IS NULL OR n.workbook_id = :w) AND (:i IS NULL OR a.item_id = :i)
+    ORDER BY a.id DESC LIMIT 300`),
+  statsOf: db.prepare(`SELECT a.item_id, COUNT(*) AS tries, MAX(a.correct) AS ever,
+      (SELECT correct FROM attempts b WHERE b.user_id = a.user_id AND b.item_id = a.item_id ORDER BY b.id DESC LIMIT 1) AS last
+    FROM attempts a JOIN items i ON i.id = a.item_id JOIN units n ON n.id = i.unit_id
+    WHERE a.user_id = ? AND n.workbook_id = ? GROUP BY a.item_id`),
+
+  comments: db.prepare(`SELECT c.*, u.username, u.name FROM comments c LEFT JOIN users u ON u.id = c.user_id
+    WHERE c.workbook_id = :w AND (:all = 1 OR (:i IS NULL AND c.item_id IS NULL) OR c.item_id = :i) ORDER BY c.id`),
+  commentCounts: db.prepare('SELECT item_id, COUNT(*) AS n FROM comments WHERE workbook_id = ? AND item_id IS NOT NULL GROUP BY item_id'),
+  comment: db.prepare('SELECT * FROM comments WHERE id = ?'),
+  insertComment: db.prepare('INSERT INTO comments (workbook_id, item_id, user_id, parent_id, text, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
+  deleteComment: db.prepare('DELETE FROM comments WHERE id = ?'),
+
+  insertAsset: db.prepare('INSERT INTO assets (name, user_id, mime, size, created_at) VALUES (?, ?, ?, ?, ?)'),
+  asset: db.prepare('SELECT * FROM assets WHERE name = ?'),
+};
+
+// ---------- 권한 ----------
+export function canRead(auth, w) {
+  if (!w) return false;
+  if (w.visibility === 'public') return true;
+  if (!auth) return false;
+  const uid = auth.user.id;
+  return w.owner_id === uid || auth.user.isAdmin
+    || (w.visibility === 'users' && !!q.isShared.get(w.id, uid))
+    || !!q.inRoom.get(w.id, uid);
+}
+export const canEdit = (auth, w) => !!auth && !!w && (w.owner_id === auth.user.id || auth.user.isAdmin);
+
+export function readableWb(auth, id) {
+  const w = q.wb.get(int(id, -1));
+  if (!w || !canRead(auth, w)) fail(404, '문제집을 찾을 수 없습니다');
+  return w;
+}
+export function editableWb(auth, id) {
+  const w = readableWb(auth, id);
+  if (!canEdit(auth, w)) fail(403, '문제집 주인만 고칠 수 있습니다');
+  return w;
+}
+export function readableItem(auth, id) {
+  const it = q.item.get(int(id, -1));
+  if (!it || (it.personal_user_id && it.personal_user_id !== auth?.user.id)) fail(404, '항목을 찾을 수 없습니다');
+  const w = readableWb(auth, it.workbook_id);
+  return { it, w };
+}
+function unitOf(auth, id, edit) {
+  const u = q.unit.get(int(id, -1));
+  if (!u) fail(404, '단원을 찾을 수 없습니다');
+  const w = edit ? editableWb(auth, u.workbook_id) : readableWb(auth, u.workbook_id);
+  return { u, w };
+}
+
+// ---------- 항목 정리 ----------
+const parse = (s, d) => { try { return JSON.parse(s); } catch { return d; } };
+
+// AI·가져오기 입력을 저장 형식으로. 문제 필드는 item.data 안이나 item 바로 아래 둘 다 받는다
+export function normalizeItem(x = {}) {
+  const kind = KINDS.includes(x.kind) ? x.kind : (x.choices || x.answer !== undefined || x.type ? 'problem' : 'concept');
+  let section = SECTIONS.includes(x.section) ? x.section : 'main';
+  if (kind === 'concept' && section === 'test') section = 'main';
+  const src = { ...(x.data && typeof x.data === 'object' ? x.data : {}), ...x };
+  const out = { kind, section, title: clean(x.title, 200), body: String(x.body ?? x.content ?? x.question ?? '').slice(0, MAX_BODY), data: {} };
+  if (kind === 'problem') {
+    const choices = Array.isArray(src.choices) ? src.choices.map((c) => String(c).slice(0, 2000)).slice(0, 10) : [];
+    const type = TYPES.includes(src.type) ? src.type : (choices.length ? 'choice' : 'short');
+    let answer = src.answer;
+    if (Array.isArray(answer)) answer = answer.join('|');
+    answer = String(answer ?? '').slice(0, 5000);
+    if (type === 'choice') {
+      // 정답은 1부터 세는 번호. 보기 글이나 ①②로 와도 번호로 바꾼다
+      const circled = '①②③④⑤⑥⑦⑧⑨⑩'.indexOf(answer.trim());
+      if (circled >= 0) answer = String(circled + 1);
+      else if (!/^\d+$/.test(answer.trim())) {
+        const k = choices.findIndex((c) => c.trim() === answer.trim());
+        if (k >= 0) answer = String(k + 1);
+      }
+      answer = answer.trim();
+    }
+    out.data = {
+      type, choices: type === 'choice' ? choices : [], answer,
+      explanation: String(src.explanation ?? src.solution ?? '').slice(0, MAX_BODY),
+      hints: Array.isArray(src.hints) ? src.hints.map((h) => String(h).slice(0, 2000)).slice(0, 5) : [],
+    };
+  }
+  if (!out.title) out.title = kind === 'concept' ? '개념' : '';
+  return out;
+}
+
+const normAns = (s) => String(s ?? '').toLowerCase().replace(/\s+/g, '').replace(/[.。,]+$/, '').replace(/^\$|\$$/g, '');
+export function grade(data, answer) {
+  if (data.type === 'essay') return null;
+  const a = String(answer ?? '').trim();
+  if (!a) return 0;
+  if (data.type === 'choice') return Number(a) === Number(data.answer) ? 1 : 0;
+  const ok = String(data.answer || '').split('|').some((x) => {
+    const want = normAns(x);
+    const got = normAns(a);
+    if (want === got) return true;
+    const n1 = Number(want);
+    const n2 = Number(got);
+    return want !== '' && Number.isFinite(n1) && Number.isFinite(n2) && Math.abs(n1 - n2) < 1e-9;
+  });
+  return ok ? 1 : 0;
+}
+
+// 학생에게 보낼 때는 정답·해설을 뺀다 (제출하거나 '정답 보기' 를 누르면 따로 받는다)
+export function itemOut(it, full) {
+  const data = parse(it.data, {});
+  const o = {
+    id: it.id, unitId: it.unit_id, kind: it.kind, section: it.section, title: it.title, body: it.body,
+    personal: !!it.personal_user_id, similarTo: it.similar_to, author: it.author, updatedAt: it.updated_at,
+  };
+  if (it.kind === 'problem') {
+    o.type = data.type;
+    o.choices = data.choices || [];
+    o.hintCount = (data.hints || []).length;
+    if (full) { o.answer = data.answer; o.explanation = data.explanation; o.hints = data.hints || []; }
+  }
+  return o;
+}
+
+export function wbOut(w, auth) {
+  const uid = auth?.user.id;
+  const edit = canEdit(auth, w);
+  return {
+    id: w.id, title: w.title, subject: w.subject, grade: w.grade, description: w.description, cover: w.cover,
+    visibility: w.visibility, origin: w.origin, owner: w.owner, ownerName: w.owner_name || w.owner,
+    mine: w.owner_id === uid, canEdit: edit, createdAt: w.created_at, updatedAt: w.updated_at,
+    sharedWith: edit ? q.sharesOf.all(w.id).map((r) => r.username) : undefined,
+    inLibrary: uid ? !!q.inLibrary.get(uid, w.id) : false,
+    counts: q.counts.get({ w: w.id }),
+    position: uid ? posOut(q.pos.get(uid, w.id)) : null,
+  };
+}
+const posOut = (p) => (p ? { itemId: p.item_id, device: p.device, updatedAt: p.updated_at } : null);
+
+export function wbFull(w, auth) {
+  const uid = auth?.user.id ?? 0;
+  const edit = canEdit(auth, w);
+  const items = q.itemsOfWb.all(w.id, uid);
+  const byUnit = new Map();
+  for (const it of items) {
+    if (!byUnit.has(it.unit_id)) byUnit.set(it.unit_id, []);
+    byUnit.get(it.unit_id).push(itemOut(it, edit && !it.personal_user_id ? true : false));
+  }
+  const stats = {};
+  if (uid) for (const s of q.statsOf.all(uid, w.id)) stats[s.item_id] = { tries: s.tries, ever: s.ever, last: s.last };
+  const comments = {};
+  for (const r of q.commentCounts.all(w.id)) comments[r.item_id] = r.n;
+  return {
+    ...wbOut(w, auth),
+    units: q.units.all(w.id).map((u) => ({ id: u.id, title: u.title, summary: u.summary, items: byUnit.get(u.id) || [] })),
+    stats, comments,
+  };
+}
+
+// ---------- 만들기 (REST·MCP·가져오기 공용) ----------
+export function createWorkbook(userId, spec, origin = '') {
+  return tx(() => {
+    const t = now();
+    const id = Number(q.insertWb.run(userId, clean(spec.title, 120) || '새 문제집', clean(spec.subject, 40), clean(spec.grade, 40),
+      clean(spec.description, 2000), clean(spec.cover, 8) || '📘', origin, t, t).lastInsertRowid);
+    for (const u of (Array.isArray(spec.units) ? spec.units : []).slice(0, 200)) addUnitRaw(id, u, origin === 'ai' ? 'ai' : '');
+    return id;
+  });
+}
+function addUnitRaw(wbId, u, author) {
+  const ord = q.maxUnitOrd.get(wbId).m + 1;
+  const uid = Number(q.insertUnit.run(wbId, ord, clean(u.title, 200) || '새 단원', clean(u.summary, 2000)).lastInsertRowid);
+  for (const x of (Array.isArray(u.items) ? u.items : []).slice(0, 500)) addItemRaw(uid, x, { author });
+  return uid;
+}
+export function addItemRaw(unitId, x, { personalUserId = null, similarTo = null, author = '' } = {}) {
+  const n = normalizeItem(x);
+  const t = now();
+  const ord = q.maxItemOrd.get(unitId).m + 1;
+  return Number(q.insertItem.run(unitId, ord, n.kind, n.section, n.title, n.body, JSON.stringify(n.data), personalUserId, similarTo, author, t, t).lastInsertRowid);
+}
+
+// AI·사용자가 만든 문제 여러 개 넣기. 고칠 수 없는 문제집이면 이 사람에게만 보이는 추가문제로
+export function addItems(auth, unitId, list, { similarTo = null, author = '', personal = null } = {}) {
+  const { u, w } = unitOf(auth, unitId, false);
+  const edit = canEdit(auth, w);
+  const asPersonal = personal === null ? !edit : (personal || !edit);
+  const ids = tx(() => (Array.isArray(list) ? list : []).slice(0, 50).map((x) => {
+    const spec = { ...x };
+    if (asPersonal || similarTo) spec.section = spec.section === 'test' && edit && !asPersonal ? 'test' : 'extra';
+    return addItemRaw(u.id, spec, { personalUserId: asPersonal ? auth.user.id : null, similarTo, author });
+  }));
+  if (!asPersonal) q.touchWb.run(now(), w.id);
+  live.toUser(auth.user.id, 'items-added', { workbookId: w.id, unitId: u.id, itemIds: ids });
+  return { workbook: w, unit: u, ids, personal: asPersonal };
+}
+
+export function exportWb(w, auth) {
+  const full = canEdit(auth, w);
+  return {
+    format: 'pulgo-workbook/1', title: w.title, subject: w.subject, grade: w.grade, description: w.description, cover: w.cover,
+    units: q.units.all(w.id).map((u) => ({
+      title: u.title, summary: u.summary,
+      items: q.itemsOfUnit.all(u.id, 0).map((it) => {
+        const d = parse(it.data, {});
+        const o = { kind: it.kind, section: it.section, title: it.title, body: it.body };
+        if (it.kind === 'problem') Object.assign(o, { type: d.type, choices: d.choices, hints: d.hints }, full || w.visibility === 'public' ? { answer: d.answer, explanation: d.explanation } : {});
+        return o;
+      }),
+    })),
+  };
+}
+
+// 지금 위치와 그 항목 (MCP·REST)
+export function currentOf(auth, workbookId) {
+  const rows = workbookId ? [q.pos.get(auth.user.id, workbookId)].filter(Boolean) : q.recentPos.all(auth.user.id);
+  for (const p of rows) {
+    const w = q.wb.get(p.workbook_id);
+    if (!w || !canRead(auth, w)) continue;
+    const it = q.item.get(p.item_id);
+    return { w, it: it && (!it.personal_user_id || it.personal_user_id === auth.user.id) ? it : null, pos: p };
+  }
+  return null;
+}
+
+export const noteImagePath = (uid, itemId) => path.join(DATA, 'notes', `u${uid}_i${itemId}.png`);
+export const wbq = q;
+
+function saveDataUrlPng(file, dataUrl) {
+  const m = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(String(dataUrl || ''));
+  if (!m) return false;
+  const buf = Buffer.from(m[1], 'base64');
+  if (buf.length > 6 * 1024 * 1024) fail(413, '노트 그림이 너무 큽니다');
+  fs.writeFileSync(file, buf);
+  return true;
+}
+export { saveDataUrlPng };
+
+// ---------- REST ----------
+export function workbookRoutes(r) {
+  r.get('/api/workbooks', (c) => {
+    const scope = c.url.searchParams.get('scope') || 'mine';
+    const uid = c.auth?.user.id;
+    let list;
+    if (scope === 'public') list = q.publicList.all();
+    else if (!c.auth) fail(401, '로그인이 필요합니다');
+    else if (scope === 'shared') list = q.shared.all({ u: uid });
+    else list = q.mine.all(uid);
+    return { workbooks: list.map((w) => wbOut(w, c.auth)) };
+  }, { optional: true });
+
+  r.post('/api/workbooks', async (c) => {
+    const b = await c.body();
+    const id = createWorkbook(c.auth.user.id, b, b.origin === 'ai' ? 'ai' : '');
+    return { workbook: wbFull(q.wb.get(id), c.auth) };
+  });
+
+  r.get('/api/workbooks/:id', (c) => ({ workbook: wbFull(readableWb(c.auth, c.p.id), c.auth) }), { optional: true });
+
+  r.patch('/api/workbooks/:id', async (c) => {
+    const w = editableWb(c.auth, c.p.id);
+    const b = await c.body();
+    q.updateWb.run(b.title !== undefined ? clean(b.title, 120) || w.title : w.title, b.subject !== undefined ? clean(b.subject, 40) : w.subject,
+      b.grade !== undefined ? clean(b.grade, 40) : w.grade, b.description !== undefined ? clean(b.description, 2000) : w.description,
+      b.cover !== undefined ? clean(b.cover, 8) || '📘' : w.cover, now(), w.id);
+    return { workbook: wbOut(q.wb.get(w.id), c.auth) };
+  });
+
+  r.del('/api/workbooks/:id', (c) => {
+    const w = editableWb(c.auth, c.p.id);
+    q.deleteWb.run(w.id);
+    return { ok: true };
+  });
+
+  r.put('/api/workbooks/:id/sharing', async (c) => {
+    const w = editableWb(c.auth, c.p.id);
+    const b = await c.body();
+    const vis = VIS.includes(b.visibility) ? b.visibility : 'private';
+    const names = (Array.isArray(b.users) ? b.users : String(b.users || '').split(/[,\s]+/)).map((s) => String(s).trim()).filter(Boolean);
+    const missing = [];
+    tx(() => {
+      q.setVis.run(vis, now(), w.id);
+      q.clearShares.run(w.id);
+      for (const n of names.slice(0, 200)) {
+        const u = userByName(n);
+        if (u) { if (u.id !== w.owner_id) q.addShare.run(w.id, u.id); } else missing.push(n);
+      }
+    });
+    if (vis === 'users') for (const n of names) { const u = userByName(n); if (u) live.toUser(u.id, 'workbook-shared', { workbookId: w.id, title: w.title, by: c.auth.user.name }); }
+    return { workbook: wbOut(q.wb.get(w.id), c.auth), missing };
+  });
+
+  r.post('/api/workbooks/:id/library', (c) => {
+    const w = readableWb(c.auth, c.p.id);
+    q.addLibrary.run(c.auth.user.id, w.id, now());
+    return { ok: true };
+  });
+  r.del('/api/workbooks/:id/library', (c) => { q.dropLibrary.run(c.auth.user.id, int(c.p.id)); return { ok: true }; });
+
+  r.post('/api/workbooks/:id/copy', (c) => {
+    const w = readableWb(c.auth, c.p.id);
+    const spec = exportWb(w, { user: { id: w.owner_id, isAdmin: false } }); // 복사본에는 정답·해설도 담는다
+    spec.title = `${w.title} (사본)`;
+    const id = createWorkbook(c.auth.user.id, spec, `copy:${w.id}`);
+    return { workbook: wbOut(q.wb.get(id), c.auth) };
+  });
+
+  r.get('/api/workbooks/:id/export', (c) => {
+    const w = readableWb(c.auth, c.p.id);
+    const body = JSON.stringify(exportWb(w, c.auth), null, 2);
+    c.res.writeHead(200, {
+      'content-type': 'application/json; charset=utf-8',
+      'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(w.title)}.pulgo.json`,
+    });
+    c.res.end(body);
+  });
+
+  r.post('/api/workbooks/import', async (c) => {
+    const b = await c.body();
+    const spec = b.workbook || b;
+    if (!spec.title && !Array.isArray(spec.units)) fail(400, '문제집 JSON 이 아닙니다 (title, units 필요)');
+    const id = createWorkbook(c.auth.user.id, spec, spec.origin === 'ai' ? 'ai' : '');
+    return { workbook: wbOut(q.wb.get(id), c.auth) };
+  });
+
+  // ----- 단원 -----
+  r.post('/api/workbooks/:id/units', async (c) => {
+    const w = editableWb(c.auth, c.p.id);
+    const b = await c.body();
+    const id = tx(() => addUnitRaw(w.id, b, ''));
+    q.touchWb.run(now(), w.id);
+    return { unit: { ...q.unit.get(id), items: q.itemsOfUnit.all(id, c.auth.user.id).map((it) => itemOut(it, true)) } };
+  });
+  r.patch('/api/units/:id', async (c) => {
+    const { u, w } = unitOf(c.auth, c.p.id, true);
+    const b = await c.body();
+    q.updateUnit.run(b.title !== undefined ? clean(b.title, 200) || u.title : u.title, b.summary !== undefined ? clean(b.summary, 2000) : u.summary, u.id);
+    q.touchWb.run(now(), w.id);
+    return { unit: q.unit.get(u.id) };
+  });
+  r.del('/api/units/:id', (c) => {
+    const { u, w } = unitOf(c.auth, c.p.id, true);
+    q.deleteUnit.run(u.id);
+    q.touchWb.run(now(), w.id);
+    return { ok: true };
+  });
+  r.post('/api/units/:id/move', async (c) => {
+    const { u, w } = unitOf(c.auth, c.p.id, true);
+    const { dir } = await c.body();
+    const list = q.units.all(w.id);
+    const k = list.findIndex((x) => x.id === u.id);
+    const j = dir === 'up' ? k - 1 : k + 1;
+    if (j >= 0 && j < list.length) tx(() => { q.setUnitOrd.run(list[j].ord, u.id); q.setUnitOrd.run(list[k].ord, list[j].id); });
+    return { ok: true };
+  });
+
+  // ----- 항목 -----
+  r.post('/api/units/:id/items', async (c) => {
+    const { u, w } = unitOf(c.auth, c.p.id, true);
+    const b = await c.body();
+    const id = addItemRaw(u.id, b, { author: c.auth.user.username });
+    q.touchWb.run(now(), w.id);
+    return { item: itemOut(q.item.get(id), true) };
+  });
+  // 여러 개 (API 키로 Claude 가 만든 비슷한 문제 등)
+  r.post('/api/units/:id/items/bulk', async (c) => {
+    const b = await c.body();
+    const out = addItems(c.auth, c.p.id, b.items, { similarTo: int(b.similarTo), author: b.author === 'ai' ? 'ai' : c.auth.user.username, personal: b.personal ?? null });
+    return { ids: out.ids, personal: out.personal };
+  });
+  r.get('/api/items/:id', (c) => {
+    const { it, w } = readableItem(c.auth, c.p.id);
+    return { item: itemOut(it, canEdit(c.auth, w) || it.personal_user_id === c.auth?.user.id), workbookId: w.id };
+  }, { optional: true });
+  r.patch('/api/items/:id', async (c) => {
+    const { it, w } = readableItem(c.auth, c.p.id);
+    if (!canEdit(c.auth, w) && it.personal_user_id !== c.auth.user.id) fail(403, '고칠 수 없습니다');
+    const b = await c.body();
+    const cur = { ...itemOut(it, true), ...b };
+    const n = normalizeItem({ ...cur, data: undefined });
+    q.updateItem.run(n.kind, it.personal_user_id ? 'extra' : n.section, n.title, n.body, JSON.stringify(n.data), now(), it.id);
+    q.touchWb.run(now(), w.id);
+    return { item: itemOut(q.item.get(it.id), true) };
+  });
+  r.del('/api/items/:id', (c) => {
+    const { it, w } = readableItem(c.auth, c.p.id);
+    if (!canEdit(c.auth, w) && it.personal_user_id !== c.auth.user.id) fail(403, '지울 수 없습니다');
+    q.deleteItem.run(it.id);
+    return { ok: true };
+  });
+  r.post('/api/items/:id/move', async (c) => {
+    const { it, w } = readableItem(c.auth, c.p.id);
+    if (!canEdit(c.auth, w)) fail(403, '고칠 수 없습니다');
+    const { dir } = await c.body();
+    const list = q.itemsOfUnit.all(it.unit_id, 0);
+    const k = list.findIndex((x) => x.id === it.id);
+    const j = dir === 'up' ? k - 1 : k + 1;
+    if (j >= 0 && j < list.length) tx(() => { q.setItemOrd.run(list[j].ord, it.unit_id, it.id); q.setItemOrd.run(list[k].ord, it.unit_id, list[j].id); });
+    return { ok: true };
+  });
+
+  // 정답·해설 보기 (제출하지 않고)
+  r.get('/api/items/:id/solution', (c) => {
+    const { it } = readableItem(c.auth, c.p.id);
+    if (it.kind !== 'problem') fail(400, '문제가 아닙니다');
+    const d = parse(it.data, {});
+    return { answer: d.answer, explanation: d.explanation, type: d.type, choices: d.choices };
+  });
+  r.get('/api/items/:id/hint', (c) => {
+    const { it } = readableItem(c.auth, c.p.id);
+    const d = parse(it.data, {});
+    const k = int(c.url.searchParams.get('n'), 0);
+    return { hint: (d.hints || [])[k] ?? null, count: (d.hints || []).length };
+  });
+
+  // ----- 지금 위치 -----
+  r.put('/api/position', async (c) => {
+    const b = await c.body();
+    const { it, w } = readableItem(c.auth, b.itemId);
+    const t = now();
+    q.upsertPos.run(c.auth.user.id, w.id, it.id, clean(b.device, 40), t);
+    live.toUser(c.auth.user.id, 'position', { workbookId: w.id, itemId: it.id, device: clean(b.device, 40), updatedAt: t }, b.clientId);
+    return { ok: true, updatedAt: t };
+  });
+  r.get('/api/position', (c) => {
+    const cur = currentOf(c.auth, int(c.url.searchParams.get('workbookId')));
+    return cur ? { workbookId: cur.w.id, title: cur.w.title, itemId: cur.it?.id ?? null, itemTitle: cur.it?.title ?? '', unitTitle: cur.it?.unit_title ?? '', updatedAt: cur.pos.updated_at, device: cur.pos.device } : { workbookId: null };
+  });
+  r.get('/api/recent', (c) => {
+    const out = [];
+    for (const p of q.recentPos.all(c.auth.user.id)) {
+      const w = q.wb.get(p.workbook_id);
+      if (w && canRead(c.auth, w)) out.push({ ...wbOut(w, c.auth) });
+    }
+    return { workbooks: out.slice(0, 8) };
+  });
+
+  // ----- 풀이 노트 -----
+  r.get('/api/items/:id/note', (c) => {
+    const { it } = readableItem(c.auth, c.p.id);
+    const n = q.note.get(c.auth.user.id, it.id);
+    return { strokes: n ? parse(n.strokes, []) : [], typed: n?.typed || '', updatedAt: n?.updated_at || null };
+  });
+  r.put('/api/items/:id/note', async (c) => {
+    const { it } = readableItem(c.auth, c.p.id);
+    const b = await c.body();
+    const strokes = JSON.stringify(Array.isArray(b.strokes) ? b.strokes : []);
+    if (strokes.length > 4 * 1024 * 1024) fail(413, '노트가 너무 큽니다');
+    let img = q.note.get(c.auth.user.id, it.id)?.has_image || 0;
+    if (b.image) img = saveDataUrlPng(noteImagePath(c.auth.user.id, it.id), b.image) ? 1 : img;
+    if (Array.isArray(b.strokes) && !b.strokes.length && !b.typed) { fs.rmSync(noteImagePath(c.auth.user.id, it.id), { force: true }); img = 0; }
+    q.upsertNote.run(c.auth.user.id, it.id, strokes, clean(b.typed, 20000), img, now());
+    return { ok: true };
+  });
+  r.get('/api/items/:id/note.png', (c) => {
+    const { it } = readableItem(c.auth, c.p.id);
+    const f = noteImagePath(c.auth.user.id, it.id);
+    if (!fs.existsSync(f)) fail(404, '노트 그림이 없습니다');
+    c.res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' });
+    fs.createReadStream(f).pipe(c.res);
+  });
+
+  // ----- 제출 (풀이 과정 저장) -----
+  r.post('/api/items/:id/attempts', async (c) => {
+    const { it } = readableItem(c.auth, c.p.id);
+    if (it.kind !== 'problem') fail(400, '문제가 아닙니다');
+    const b = await c.body(8 * 1024 * 1024);
+    const d = parse(it.data, {});
+    const answer = clean(b.answer, 5000);
+    const correct = grade(d, answer);
+    const strokes = JSON.stringify(Array.isArray(b.strokes) ? b.strokes : []);
+    const id = Number(q.insertAttempt.run(c.auth.user.id, it.id, answer, correct, strokes, Math.max(0, int(b.durationMs, 0)), int(b.roomId), now()).lastInsertRowid);
+    return { attemptId: id, correct, answer: d.answer, explanation: d.explanation, type: d.type };
+  });
+  r.get('/api/attempts', (c) => {
+    const s = c.url.searchParams;
+    return { attempts: q.attemptsOf.all({ u: c.auth.user.id, w: int(s.get('workbookId')), i: int(s.get('itemId')) }) };
+  });
+  r.get('/api/attempts/:id', (c) => {
+    const a = q.attempt.get(int(c.p.id, -1));
+    if (!a || a.user_id !== c.auth.user.id) fail(404, '기록이 없습니다');
+    const { it } = readableItem(c.auth, a.item_id);
+    return { attempt: { ...a, strokes: parse(a.strokes, []) }, item: itemOut(it, true) };
+  });
+
+  // ----- 학습토론 (댓글) -----
+  r.get('/api/workbooks/:id/comments', (c) => {
+    const w = readableWb(c.auth, c.p.id);
+    const s = c.url.searchParams;
+    const all = s.get('all') === '1' ? 1 : 0;
+    return { comments: q.comments.all({ w: w.id, i: int(s.get('itemId')), all }).map(commentOut) };
+  }, { optional: true });
+  r.post('/api/workbooks/:id/comments', async (c) => {
+    const w = readableWb(c.auth, c.p.id);
+    const b = await c.body();
+    const text = clean(b.text, 4000);
+    if (!text) fail(400, '내용을 쓰세요');
+    let itemId = int(b.itemId);
+    if (itemId) { const { it } = readableItem(c.auth, itemId); if (it.workbook_id !== w.id) fail(400, '다른 문제집의 항목입니다'); }
+    const parent = int(b.parentId) ? q.comment.get(int(b.parentId)) : null;
+    if (parent && parent.workbook_id !== w.id) fail(400, '잘못된 답글입니다');
+    if (parent) itemId = parent.item_id;
+    const id = Number(q.insertComment.run(w.id, itemId, c.auth.user.id, parent?.id ?? null, text, now()).lastInsertRowid);
+    const out = commentOut(db.prepare('SELECT c.*, u.username, u.name FROM comments c LEFT JOIN users u ON u.id = c.user_id WHERE c.id = ?').get(id));
+    // 같은 문제집으로 만든 스터디방 사람들에게 알린다
+    hooksComment?.(w, out);
+    return { comment: out };
+  });
+  r.del('/api/comments/:id', (c) => {
+    const cm = q.comment.get(int(c.p.id, -1));
+    if (!cm) fail(404, '글이 없습니다');
+    const w = q.wb.get(cm.workbook_id);
+    if (cm.user_id !== c.auth.user.id && !canEdit(c.auth, w)) fail(403, '지울 수 없습니다');
+    q.deleteComment.run(cm.id);
+    return { ok: true };
+  });
+
+  // ----- 그림 올리기 (개념·문제에 넣는 그림) -----
+  r.post('/api/assets', async (c) => {
+    const mime = String(c.req.headers['content-type'] || '').split(';')[0];
+    const ext = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/svg+xml': 'svg' }[mime];
+    if (!ext) fail(415, '그림 파일(png, jpg, gif, webp, svg)만 올릴 수 있습니다');
+    const buf = await readRaw(c.req, 15 * 1024 * 1024);
+    const name = `${crypto.createHash('sha256').update(buf).digest('hex').slice(0, 24)}.${ext}`;
+    if (!q.asset.get(name)) {
+      fs.writeFileSync(path.join(DATA, 'assets', name), buf);
+      q.insertAsset.run(name, c.auth.user.id, mime, buf.length, now());
+    }
+    return { url: `/assets/${name}` };
+  });
+}
+
+let hooksComment = null;
+export const setCommentHook = (f) => { hooksComment = f; };
+const commentOut = (cm) => ({ id: cm.id, workbookId: cm.workbook_id, itemId: cm.item_id, parentId: cm.parent_id, text: cm.text, username: cm.username, name: cm.name || cm.username, userId: cm.user_id, createdAt: cm.created_at });
+
+export function serveAsset(req, res, name) {
+  const a = q.asset.get(name);
+  if (!a) return false;
+  const headers = { 'content-type': a.mime, 'content-length': a.size, 'cache-control': 'public, max-age=31536000, immutable' };
+  if (a.mime === 'image/svg+xml') headers['content-security-policy'] = "default-src 'none'; style-src 'unsafe-inline'";
+  res.writeHead(200, headers);
+  fs.createReadStream(path.join(DATA, 'assets', name)).pipe(res);
+  return true;
+}

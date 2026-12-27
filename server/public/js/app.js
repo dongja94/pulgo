@@ -1,0 +1,493 @@
+// 풀고 웹앱 셸: 로그인, 라우터, 홈·서재, 문제집, 설정, 전역 알림(전화·질문·설명)
+import { session, api, get, post, put, patch, del, bus, connectLive, disconnectLive } from './api.js';
+import { h, $, clear, toast, modal, ask, confirmBox, fmtTime, copyText, ring, native, platform, deviceName, openExternal } from './util.js';
+import { mdEl } from './md.js';
+import { call } from './rtc.js';
+import { aiConf, MODELS, sendToClaude, connectorPrompt } from './ai.js';
+
+export const state = { me: null, friends: null, studying: null };
+export const go = (hash) => { if (location.hash === hash) route(); else location.hash = hash; };
+
+let friendsAt = 0;
+export async function loadFriends(force) {
+  if (!force && state.friends && Date.now() - friendsAt < 30_000) return state.friends;
+  state.friends = (await get('/api/friends')).friends;
+  friendsAt = Date.now();
+  return state.friends;
+}
+
+// ---------- 셸 ----------
+const app = $('#app');
+let view;
+let cleanup = null;
+const badge = h('span', { class: 'nav-badge' });
+
+function shell() {
+  clear(app);
+  const nav = [
+    ['#/', '🏠', '홈'], ['#/records', '📝', '기록'], ['#/questions', '❓', '질문'],
+    ['#/chats', '💬', '친구·대화'], ['#/rooms', '👥', '스터디'], ['#/settings', '⚙️', '설정'],
+  ];
+  const navEl = h('nav', { class: 'nav' }, nav.map(([href, icon, label]) => h('a', { href, class: 'nav-item', 'data-href': href },
+    h('span', { class: 'nav-icon', text: icon }), h('span', { class: 'nav-label', text: label }), href === '#/chats' ? badge : null)));
+  view = h('main', { id: 'view' });
+  app.append(h('header', { class: 'topbar' },
+    h('a', { class: 'logo', href: '#/' }, h('img', { src: '/icon-192.png', alt: '' }), h('span', { text: '풀고' })),
+    navEl, h('span', { class: 'live-dot', title: '실시간 연결' })), view);
+}
+
+function setActiveNav(hash) {
+  document.querySelectorAll('.nav-item').forEach((a) => {
+    const href = a.dataset.href;
+    a.classList.toggle('on', href === '#/' ? (hash === '#/' || hash.startsWith('#/w/') || hash.startsWith('#/s/') || hash.startsWith('#/edit/')) : hash.startsWith(href) || (href === '#/rooms' && (hash.startsWith('#/room/') || hash.startsWith('#/session/'))));
+  });
+}
+
+// ---------- 라우터 ----------
+const ROUTES = [
+  [/^#\/?$/, () => viewHome],
+  [/^#\/w\/(\d+)$/, () => viewWorkbook, (m) => ({ id: m[1] })],
+  [/^#\/s\/(\d+)(?:\/(\d+))?$/, async () => (await import('./study.js')).viewStudy, (m) => ({ wbId: m[1], itemId: m[2] })],
+  [/^#\/edit\/(\d+)$/, async () => (await import('./editor.js')).viewEditor, (m) => ({ id: m[1] })],
+  [/^#\/records$/, async () => (await import('./people.js')).viewRecords],
+  [/^#\/questions(?:\/(inbox))?$/, async () => (await import('./people.js')).viewQuestions, (m) => ({ box: m[1] || 'mine' })],
+  [/^#\/chats(?:\/(\d+))?$/, async () => (await import('./people.js')).viewChats, (m) => ({ chatId: m[1] })],
+  [/^#\/rooms$/, async () => (await import('./room.js')).viewRooms],
+  [/^#\/room\/([a-z0-9]+)$/, async () => (await import('./room.js')).viewRoom, (m) => ({ code: m[1] })],
+  [/^#\/session\/(\d+)$/, async () => (await import('./room.js')).viewSession, (m) => ({ id: m[1] })],
+  [/^#\/settings$/, () => viewSettings],
+];
+
+let routing = 0;
+async function route() {
+  if (!state.me) return;
+  const hash = location.hash || '#/';
+  const my = ++routing;
+  try { cleanup?.(); } catch (e) { console.error(e); }
+  cleanup = null;
+  clear(view);
+  view.className = '';
+  setActiveNav(hash);
+  for (const [re, load, args] of ROUTES) {
+    const m = re.exec(hash);
+    if (!m) continue;
+    try {
+      const fn = await load();
+      if (my !== routing) return;
+      const c = await fn(view, args ? args(m) : {});
+      if (my !== routing) { if (typeof c === 'function') c(); return; }
+      cleanup = typeof c === 'function' ? c : null;
+    } catch (e) {
+      console.error(e);
+      view.append(h('div', { class: 'empty' }, h('p', { text: e.message || '화면을 열 수 없습니다' }), h('a', { href: '#/', class: 'btn', text: '홈으로' })));
+    }
+    return;
+  }
+  go('#/');
+}
+window.addEventListener('hashchange', route);
+
+// ---------- 로그인 ----------
+function viewLogin() {
+  clear(app);
+  let mode = 'login';
+  const id = h('input', { autocomplete: 'username', placeholder: '아이디 (영문 소문자·숫자)', autocapitalize: 'none' });
+  const pw = h('input', { type: 'password', autocomplete: 'current-password', placeholder: '비밀번호' });
+  const name = h('input', { placeholder: '이름 (친구에게 보이는 이름)' });
+  const role = h('select', {}, h('option', { value: 'student', text: '학생' }), h('option', { value: 'teacher', text: '선생님·부모님' }));
+  const err = h('p', { class: 'error' });
+  const extra = h('div', { class: 'signup-only' }, h('label', { class: 'field' }, '이름', name), h('label', { class: 'field' }, '나는', role));
+  const btn = h('button', { class: 'btn primary big', text: '로그인' });
+  const toggle = h('button', { class: 'link', text: '처음이에요 → 회원가입' });
+  const form = h('form', { class: 'login-box' },
+    h('div', { class: 'login-brand' }, h('img', { src: '/icon-192.png', alt: '' }), h('h1', { text: '풀고' }), h('p', { text: '개념 → 문제 → 종합테스트, S펜으로 풀고 친구와 함께 공부해요' })),
+    h('label', { class: 'field' }, '아이디', id), h('label', { class: 'field' }, '비밀번호', pw), extra, err, btn, toggle);
+  extra.hidden = true;
+  toggle.addEventListener('click', (e) => {
+    e.preventDefault();
+    mode = mode === 'login' ? 'signup' : 'login';
+    extra.hidden = mode === 'login';
+    btn.textContent = mode === 'login' ? '로그인' : '가입하기';
+    toggle.textContent = mode === 'login' ? '처음이에요 → 회원가입' : '이미 계정이 있어요 → 로그인';
+    pw.autocomplete = mode === 'login' ? 'current-password' : 'new-password';
+  });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    err.textContent = '';
+    btn.disabled = true;
+    try {
+      const body = { username: id.value.trim().toLowerCase(), password: pw.value, device: deviceName() };
+      const r = mode === 'login' ? await post('/api/login', body) : await post('/api/signup', { ...body, name: name.value, role: role.value });
+      session.set(r.token, r.user);
+      native?.setToken?.(r.token);
+      start();
+    } catch (ex) { err.textContent = ex.message; }
+    btn.disabled = false;
+  });
+  app.append(h('div', { class: 'login-page' }, form));
+}
+
+// ---------- 홈 ----------
+async function viewHome(el) {
+  const [cur, recent] = await Promise.all([get('/api/position'), get('/api/recent')]);
+  const hello = h('div', { class: 'hello' }, h('h1', { text: `${state.me.name} 님, 오늘도 풀어 볼까요?` }));
+  if (cur.workbookId && cur.itemId) {
+    hello.append(h('a', { class: 'continue-card', href: `#/s/${cur.workbookId}/${cur.itemId}` },
+      h('span', { class: 'cc-label', text: '이어서 풀기' }), h('strong', { text: cur.title }),
+      h('span', { class: 'muted', text: `${cur.unitTitle} › ${cur.itemTitle}` }),
+      h('span', { class: 'muted small', text: `${fmtTime(cur.updatedAt)}${cur.device ? ` · ${cur.device}` : ''}` }),
+      h('span', { class: 'cc-go', text: '▶' })));
+  }
+  el.append(hello);
+  if (recent.workbooks.length > 1) {
+    el.append(h('h2', { text: '최근에 푼 문제집' }), h('div', { class: 'wb-row' }, recent.workbooks.map((w) => wbCard(w))));
+  }
+  let scope = sessionStorage.getItem('pulgo.scope') || 'mine';
+  const tabs = h('div', { class: 'tabs' });
+  const grid = h('div', { class: 'wb-grid' });
+  el.append(h('div', { class: 'section-head' }, h('h2', { text: '서재' }), tabs,
+    h('span', { class: 'grow' }),
+    h('button', { class: 'btn', text: '＋ 새 문제집', onclick: newWorkbook }),
+    h('button', { class: 'btn', text: '📥 가져오기', onclick: importWorkbook }),
+    h('button', { class: 'btn ai', text: '🤖 AI 로 만들기', onclick: aiWorkbook })), grid);
+  const draw = async () => {
+    sessionStorage.setItem('pulgo.scope', scope);
+    clear(tabs).append(...[['mine', '내 문제집'], ['shared', '공유받은'], ['public', '공개']].map(([k, l]) =>
+      h('button', { class: `tab ${scope === k ? 'on' : ''}`, text: l, onclick: () => { scope = k; draw(); } })));
+    clear(grid).append(h('p', { class: 'muted', text: '불러오는 중…' }));
+    const r = await get(`/api/workbooks?scope=${scope}`);
+    clear(grid);
+    if (!r.workbooks.length) {
+      grid.append(h('div', { class: 'empty' }, h('p', { text: scope === 'mine' ? '아직 문제집이 없어요. 새로 만들거나, 공개 문제집을 둘러보거나, Claude 에게 만들어 달라고 해 보세요.' : scope === 'shared' ? '친구나 선생님이 공유한 문제집이 여기에 보여요.' : '공개된 문제집이 없습니다.' })));
+    }
+    for (const w of r.workbooks) grid.append(wbCard(w));
+  };
+  draw();
+  return bus.on('items-added', () => {});
+}
+
+function wbCard(w) {
+  const c = w.counts;
+  return h('a', { class: 'wb-card', href: `#/w/${w.id}` },
+    h('div', { class: 'wb-cover', text: w.cover || '📘' }),
+    h('div', { class: 'wb-info' },
+      h('strong', { class: 'wb-title', text: w.title }),
+      h('span', { class: 'muted small', text: [w.subject, w.grade].filter(Boolean).join(' · ') || ' ' }),
+      h('span', { class: 'muted small', text: `단원 ${c.units} · 개념 ${c.concepts} · 문제 ${c.problems}` }),
+      h('span', { class: 'small' }, !w.mine ? `👤 ${w.ownerName}` : '', ' ', visLabel(w.visibility), w.origin === 'ai' ? ' 🤖' : '')));
+}
+const visLabel = (v) => ({ private: '🔒', users: '👥 공유', public: '🌐 공개' }[v] || '');
+
+async function newWorkbook() {
+  const title = await ask('새 문제집', { label: '제목', placeholder: '예: 초5 분수의 덧셈' });
+  if (!title) return;
+  const r = await post('/api/workbooks', { title, units: [{ title: '1단원', items: [] }] });
+  go(`#/edit/${r.workbook.id}`);
+}
+
+function importWorkbook() {
+  const f = h('input', { type: 'file', accept: '.json,application/json' });
+  f.onchange = async () => {
+    try {
+      const data = JSON.parse(await f.files[0].text());
+      const r = await post('/api/workbooks/import', data);
+      toast('가져왔어요');
+      go(`#/w/${r.workbook.id}`);
+    } catch (e) { toast(`가져오지 못했습니다: ${e.message}`, { kind: 'error' }); }
+  };
+  f.click();
+}
+
+async function aiWorkbook() {
+  const topic = await ask('🤖 AI 로 문제집 만들기', {
+    label: 'Claude 에게 부탁할 내용 (Claude 에 풀고 커넥터가 연결되어 있어야 합니다)', multiline: true,
+    placeholder: '예: 중2 일차함수, 단원 3개, 단원마다 문제 6개와 종합테스트 4문제\n예: (교재 사진을 Claude 에 함께 올리고) 이 교재 3단원을 참고해서', ok: 'Claude 로 보내기',
+  });
+  if (!topic) return;
+  toast(sendToClaude(connectorPrompt.newWorkbook(topic)), { ms: 7000 });
+}
+
+// ---------- 문제집 ----------
+async function viewWorkbook(el, { id }) {
+  const wb = (await get(`/api/workbooks/${id}`)).workbook;
+  const { flatten, itemIcon, statusIcon } = await import('./study.js');
+  const flat = flatten(wb);
+  const startId = wb.position?.itemId && flat.some((x) => x.id === wb.position.itemId) ? wb.position.itemId : flat[0]?.id;
+  const solved = Object.values(wb.stats).filter((s) => s.last === 1).length;
+  const problems = flat.filter((x) => x.kind === 'problem').length;
+  el.append(h('div', { class: 'wb-head' },
+    h('div', { class: 'wb-cover big', text: wb.cover }),
+    h('div', { class: 'grow' },
+      h('h1', { text: wb.title }),
+      h('p', { class: 'muted', text: `${[wb.subject, wb.grade].filter(Boolean).join(' · ')} · ${wb.mine ? '내 문제집' : `${wb.ownerName} 님`} · ${visLabel(wb.visibility)}` }),
+      wb.description ? mdEl(wb.description) : null,
+      problems ? h('div', { class: 'progress' }, h('div', { class: 'progress-fill', style: { width: `${(solved / problems) * 100}%` } }), h('span', { class: 'small', text: `맞힌 문제 ${solved} / ${problems}` })) : null,
+      h('div', { class: 'row wrap' },
+        startId ? h('a', { class: 'btn primary big', href: `#/s/${wb.id}/${startId}`, text: wb.position ? '▶ 이어서 풀기' : '▶ 풀기 시작' }) : null,
+        wb.canEdit ? h('a', { class: 'btn', href: `#/edit/${wb.id}`, text: '✏️ 편집' }) : null,
+        wb.canEdit ? h('button', { class: 'btn', text: '🔗 공유 설정', onclick: () => shareDialog(wb) }) : null,
+        h('button', { class: 'btn', text: '👥 스터디방 만들기', onclick: () => createRoom(wb) }),
+        !wb.mine && wb.visibility === 'public' ? h('button', { class: 'btn', text: wb.inLibrary ? '서재에서 빼기' : '📚 서재에 담기', onclick: async () => {
+          if (wb.inLibrary) await del(`/api/workbooks/${wb.id}/library`); else await post(`/api/workbooks/${wb.id}/library`);
+          toast(wb.inLibrary ? '서재에서 뺐어요' : '서재(공유받은)에 담았어요');
+          route();
+        } }) : null,
+        !wb.mine ? h('button', { class: 'btn', text: '📄 복사해서 내 것으로', onclick: async () => { const r = await post(`/api/workbooks/${wb.id}/copy`); toast('복사했어요'); go(`#/w/${r.workbook.id}`); } }) : null,
+        h('button', { class: 'btn', text: '🤖 복습 문제 부탁', title: '틀린 문제를 보고 Claude 가 복습 문제를 넣어 줍니다', onclick: () => toast(sendToClaude(connectorPrompt.review(wb.id)), { ms: 6000 }) }),
+        h('a', { class: 'btn', href: `/api/workbooks/${wb.id}/export?token=${encodeURIComponent(session.token)}`, download: '', text: '⬇ 내보내기' }),
+        wb.canEdit ? h('button', { class: 'btn danger', text: '🗑', title: '문제집 지우기', onclick: async () => {
+          if (await confirmBox('문제집 지우기', `"${wb.title}" 를 지울까요? 풀이 기록도 함께 지워집니다.`, '지우기')) { await del(`/api/workbooks/${wb.id}`); go('#/'); }
+        } }) : null))));
+
+  const outline = h('div', { class: 'outline big' });
+  for (const u of wb.units) {
+    const tests = u.items.filter((x) => x.section === 'test');
+    const done = tests.filter((x) => wb.stats[x.id]?.last === 1).length;
+    outline.append(h('div', { class: 'ol-unit' }, h('span', { text: u.title }), tests.length ? h('span', { class: 'muted small', text: `종합테스트 ${done}/${tests.length}` }) : null));
+    if (u.summary) outline.append(h('p', { class: 'muted small unit-sum', text: u.summary }));
+    for (const it of flat.filter((x) => x.unit.id === u.id)) {
+      outline.append(h('a', { class: `ol-item ${it.id === wb.position?.itemId ? 'on' : ''}`, href: `#/s/${wb.id}/${it.id}` },
+        h('span', { text: itemIcon(it) }), h('span', { class: 'grow', text: it.title || '(제목 없음)' }),
+        it.personal ? h('span', { class: 'badge extra', text: '나만' }) : null,
+        h('span', { text: statusIcon(wb.stats[it.id]) }), wb.comments[it.id] ? h('span', { class: 'muted small', text: `💬${wb.comments[it.id]}` }) : null));
+    }
+  }
+  const talk = h('div', { class: 'comments' });
+  const input = h('textarea', { rows: 2, placeholder: '이 문제집에 대해 이야기해요 (질문, 공부 방법, 감상…)' });
+  el.append(h('div', { class: 'two-col' },
+    h('section', {}, h('h2', { text: '목차' }), outline),
+    h('section', {}, h('h2', { text: '💬 학습토론' }), talk,
+      h('div', { class: 'ask-box' }, input, h('button', { class: 'btn primary', text: '글 남기기', onclick: async () => {
+        if (!input.value.trim()) return;
+        await post(`/api/workbooks/${wb.id}/comments`, { text: input.value });
+        input.value = '';
+        loadTalk();
+      } })))));
+  async function loadTalk() {
+    const r = await get(`/api/workbooks/${wb.id}/comments?all=1`);
+    clear(talk);
+    if (!r.comments.length) talk.append(h('p', { class: 'muted', text: '아직 글이 없습니다.' }));
+    const titles = new Map(flat.map((x) => [x.id, x.title]));
+    for (const c of r.comments.slice(-50)) {
+      talk.append(h('div', { class: `comment ${c.parentId ? 'reply' : ''}` },
+        h('div', { class: 'expl-meta' }, h('strong', { text: c.name }), c.itemId ? h('a', { class: 'small', href: `#/s/${wb.id}/${c.itemId}`, text: `📌 ${titles.get(c.itemId) || '항목'}` }) : null,
+          h('span', { class: 'muted small', text: fmtTime(c.createdAt) })),
+        mdEl(c.text)));
+    }
+  }
+  loadTalk();
+}
+
+async function shareDialog(wb) {
+  const friends = await loadFriends();
+  const vis = h('div', { class: 'radio-col' }, [['private', '🔒 나만 보기'], ['users', '👥 고른 사람에게 공유'], ['public', '🌐 전체 공개 (누구나 보고 풀 수 있음)']].map(([v, l]) =>
+    h('label', { class: 'check' }, h('input', { type: 'radio', name: 'vis', value: v, checked: wb.visibility === v }), l)));
+  const users = h('input', { value: (wb.sharedWith || []).join(', '), placeholder: '아이디들 (쉼표로)' });
+  const quick = h('div', { class: 'chips' }, friends.map((f) => h('button', { class: 'chip', text: `+ ${f.name}`, onclick: () => {
+    const set = new Set(users.value.split(/[,\s]+/).filter(Boolean));
+    set.add(f.username);
+    users.value = [...set].join(', ');
+    vis.querySelector('[value=users]').checked = true;
+  } })));
+  modal('공유 설정', h('div', {}, vis, h('label', { class: 'field' }, '공유할 사람', users), quick,
+    h('p', { class: 'muted small', text: '공유받은 사람은 문제를 풀 수 있지만 고칠 수는 없습니다. 각자의 풀이 기록은 따로 저장됩니다.' })), [
+    { label: '취소' },
+    { label: '저장', kind: 'primary', onClick: async () => {
+      const v = vis.querySelector('input:checked').value;
+      const r = await put(`/api/workbooks/${wb.id}/sharing`, { visibility: v, users: users.value });
+      if (r.missing.length) toast(`없는 아이디: ${r.missing.join(', ')}`, { kind: 'error' });
+      else toast('저장했어요');
+      route();
+    } },
+  ]);
+}
+
+async function createRoom(wb) {
+  const title = await ask('👥 스터디방 만들기', { label: '방 이름', value: `${wb.title} 스터디` });
+  if (!title) return;
+  const r = await post('/api/rooms', { workbookId: wb.id, title });
+  go(`#/room/${r.room.code}`);
+}
+
+// ---------- 설정 ----------
+async function viewSettings(el) {
+  const me = state.me;
+  const name = h('input', { value: me.name });
+  const role = h('select', {}, h('option', { value: 'student', text: '학생', selected: me.role === 'student' }), h('option', { value: 'teacher', text: '선생님·부모님', selected: me.role === 'teacher' }));
+  const cur = h('input', { type: 'password', placeholder: '지금 비밀번호', autocomplete: 'current-password' });
+  const npw = h('input', { type: 'password', placeholder: '새 비밀번호 (6자 이상)', autocomplete: 'new-password' });
+  const mcpUrl = `${location.origin}/mcp`;
+  const grants = h('div', { class: 'list' });
+  const key = h('input', { type: 'password', value: aiConf.key, placeholder: 'sk-ant-...', autocomplete: 'off' });
+  const model = h('select', {}, MODELS.map(([v, l]) => h('option', { value: v, text: l, selected: aiConf.model === v })));
+  const tokens = h('div', { class: 'list' });
+
+  el.append(h('div', { class: 'page-head' }, h('h1', { text: '⚙️ 설정' })),
+    h('section', { class: 'card' }, h('h2', { text: '내 정보' }),
+      h('p', { class: 'muted', text: `아이디: ${me.username} (친구가 이 아이디로 나를 추가합니다)` }),
+      h('label', { class: 'field' }, '이름', name), h('label', { class: 'field' }, '나는', role),
+      h('button', { class: 'btn primary', text: '저장', onclick: async () => {
+        const r = await patch('/api/me', { name: name.value, role: role.value });
+        state.me = r.user; session.set(session.token, r.user); toast('저장했어요');
+      } }),
+      h('details', {}, h('summary', { text: '비밀번호 바꾸기' }), cur, npw, h('button', { class: 'btn', text: '바꾸기', onclick: async () => {
+        try { await patch('/api/me', { currentPassword: cur.value, newPassword: npw.value }); toast('바꿨어요. 다른 기기는 다시 로그인해야 합니다'); cur.value = npw.value = ''; } catch (e) { toast(e.message, { kind: 'error' }); }
+      } }))),
+
+    h('section', { class: 'card', id: 'claude' }, h('h2', { text: '🤖 Claude 연결 (커넥터)' }),
+      h('p', { text: 'Claude 에 풀고를 커넥터로 한 번 연결해 두면, Claude 앱·웹·PC 에서 "이 문제 모르겠어" 라고만 해도 Claude 가 지금 푸는 문제와 손글씨 노트를 직접 보고 설명을 이 앱 화면으로 보내 줍니다. 비슷한 문제나 문제집도 만들어 넣어 줍니다. 각자 자기 Claude 계정(구독)으로 쓰므로 API 요금이 없습니다.' }),
+      h('ol', { class: 'steps' },
+        h('li', {}, 'PC 브라우저에서 ', h('a', { href: 'https://claude.ai/customize/connectors', target: '_blank', rel: 'noopener', text: 'claude.ai → 맞춤 설정 → 커넥터' }), ' 를 엽니다.'),
+        h('li', {}, '"커스텀 커넥터 추가" 에서 이름은 ', h('b', { text: '풀고' }), ', 주소는 아래 주소를 넣습니다.'),
+        h('li', {}, '연결을 누르면 풀고 로그인 화면이 나옵니다. 허용하면 끝! 휴대폰·태블릿 Claude 앱에서도 바로 쓸 수 있습니다.')),
+      h('div', { class: 'copy-row' }, h('code', { text: mcpUrl }), h('button', { class: 'btn small', text: '복사', onclick: () => { copyText(mcpUrl); toast('복사했어요'); } })),
+      h('h3', { text: '연결된 Claude' }), grants),
+
+    h('section', { class: 'card' }, h('h2', { text: '⚡ Claude API 키 (선택)' }),
+      h('p', { class: 'muted', text: '내 Anthropic API 키를 넣으면 Claude 앱을 거치지 않고 이 앱에서 바로 설명을 받고 문제를 만듭니다. 키는 이 기기에만 저장되고 서버로 보내지 않습니다. 사용한 만큼 API 요금이 나옵니다.' }),
+      h('label', { class: 'field' }, 'API 키', key), h('label', { class: 'field' }, '모델', model),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn primary', text: '저장', onclick: () => { aiConf.key = key.value; aiConf.model = model.value; toast(key.value ? 'API 키를 저장했어요' : 'API 키를 지웠어요'); } }),
+        h('button', { class: 'btn', text: '지우기', onclick: () => { aiConf.key = ''; key.value = ''; toast('지웠어요'); } }),
+        h('a', { class: 'small', href: 'https://platform.claude.com/settings/keys', target: '_blank', rel: 'noopener', text: 'API 키 만들기' }))),
+
+    h('section', { class: 'card' }, h('h2', { text: '✏️ 필기' }),
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: localStorage.getItem('pulgo.penOnly') !== '0', onchange: (e) => localStorage.setItem('pulgo.penOnly', e.target.checked ? '1' : '0') }),
+        'S펜으로만 쓰기 (손가락·손바닥은 무시하고, 손가락으로는 노트를 스크롤)')),
+
+    h('section', { class: 'card' }, h('h2', { text: '🔑 API 토큰 (고급)' }),
+      h('p', { class: 'muted', text: '스크립트나 Claude Code 에서 문제집을 올릴 때 씁니다. MCP 에 Authorization: Bearer 토큰으로도 쓸 수 있습니다.' }),
+      tokens, h('button', { class: 'btn', text: '토큰 만들기', onclick: async () => {
+        const n = await ask('API 토큰 만들기', { label: '이름', value: 'Claude Code' });
+        if (n === null) return;
+        const r = await post('/api/tokens', { name: n });
+        modal('새 토큰', h('div', {}, h('p', { text: '이 토큰은 지금만 보입니다. 안전한 곳에 복사해 두세요.' }), h('code', { class: 'token', text: r.token })), [
+          { label: '복사', kind: 'primary', onClick: () => { copyText(r.token); toast('복사했어요'); } }]);
+        loadTokens();
+      } })),
+
+    h('section', { class: 'card' },
+      h('p', { class: 'muted small', text: `${deviceName()} · 풀고 ${platform}` }),
+      h('button', { class: 'btn danger', text: '로그아웃', onclick: logout })));
+
+  const loadGrants = async () => {
+    const r = await get('/api/ai/grants');
+    clear(grants);
+    if (!r.grants.length) grants.append(h('p', { class: 'muted small', text: '아직 연결된 Claude 가 없습니다.' }));
+    for (const g of r.grants) grants.append(h('div', { class: 'list-row' }, h('span', { class: 'grow', text: `${g.name} · 마지막 사용 ${fmtTime(g.lastUsed || g.createdAt)}` }),
+      h('button', { class: 'btn small', text: '연결 끊기', onclick: async () => { await del(`/api/ai/grants/${g.id}`); loadGrants(); } })));
+  };
+  const loadTokens = async () => {
+    const r = await get('/api/tokens');
+    clear(tokens);
+    for (const t of r.tokens) tokens.append(h('div', { class: 'list-row' }, h('span', { class: 'grow', text: `${t.name} · ${fmtTime(t.created_at)}` }),
+      h('button', { class: 'btn small', text: '지우기', onclick: async () => { await del(`/api/tokens/${t.id}`); loadTokens(); } })));
+  };
+  loadGrants();
+  loadTokens();
+}
+
+async function logout() {
+  try { await post('/api/logout'); } catch { /* 이미 끊김 */ }
+  call.leave();
+  disconnectLive();
+  session.set('', null);
+  native?.setToken?.('');
+  state.me = null;
+  viewLogin();
+}
+
+// ---------- 전역 실시간 알림 ----------
+let ringing = null;
+function globalEvents() {
+  bus.on('connected', () => document.body.classList.add('online'));
+  bus.on('disconnected', () => document.body.classList.remove('online'));
+  bus.on('logout', () => { state.me = null; disconnectLive(); viewLogin(); });
+
+  bus.on('message', (m) => {
+    updateBadge();
+    if (m.user?.id === state.me.id) return;
+    if (!location.hash.startsWith(`#/chats/${m.chatId}`) && !location.hash.startsWith('#/room/')) {
+      toast(`💬 ${m.user ? `${m.user.name}: ` : ''}${m.kind === 'solution' ? '✍️ 풀이를 보냈어요' : m.kind === 'item' ? '📘 문제를 공유했어요' : m.text}`, { action: '보기', onAction: () => go(`#/chats/${m.chatId}`) });
+      native?.notify?.('풀고', `${m.user?.name || ''}: ${m.text || '새 메시지'}`);
+    }
+  });
+  bus.on('explanation', (e) => {
+    if (state.studying?.itemId === e.itemId) return; // 풀이 화면이 직접 보여 준다
+    toast(e.source === 'person' ? `👩‍🏫 ${e.author} 님이 질문에 답했어요` : '🤖 Claude 의 설명이 도착했어요', { action: '보기', onAction: () => go('#/questions') });
+    native?.notify?.('풀고', e.source === 'person' ? `${e.author} 님이 답했어요` : 'Claude 의 설명이 도착했어요');
+  });
+  bus.on('question', (x) => {
+    toast(`❓ ${x.from?.name} 님이 질문했어요: ${x.text}`, { action: '답하기', onAction: () => go('#/questions/inbox') });
+    native?.notify?.('풀고', `${x.from?.name} 님의 질문`);
+  });
+  bus.on('items-added', (d) => {
+    if (state.studying?.wbId === d.workbookId) return;
+    toast(`✨ 새 문제 ${d.itemIds.length}개가 들어왔어요`, { action: '풀기', onAction: () => go(`#/s/${d.workbookId}/${d.itemIds[0]}`) });
+  });
+  bus.on('workbook-shared', (d) => toast(`📘 ${d.by} 님이 "${d.title}" 를 공유했어요`, { action: '보기', onAction: () => go(`#/w/${d.workbookId}`) }));
+  bus.on('friend-added', (d) => { state.friends = null; toast(`🙂 ${d.user.name} 님과 친구가 되었어요`); });
+
+  // 전화
+  bus.on('call-ring', (d) => {
+    if (call.active || ringing) return;
+    ring(true);
+    native?.notify?.('풀고', `${d.from.name} 님의 ${d.video ? '영상' : '음성'}통화`);
+    const stop = () => { ring(false); ringing = null; };
+    ringing = { space: d.space, box: modal(`${d.video ? '🎥 영상' : '📞 음성'}통화`, h('div', { class: 'ring-box' }, h('div', { class: 'ring-icon', text: d.video ? '🎥' : '📞' }), h('p', { text: `${d.from.name} 님이 "${d.chatName}" 에서 전화를 걸었어요` })), [
+      { label: '거절', kind: 'danger', onClick: () => { post('/api/calls/decline', { space: d.space }).catch(() => {}); } },
+      { label: '음성으로 받기', onClick: () => { call.join(d.space, { video: false, title: d.chatName }); } },
+      d.video ? { label: '영상으로 받기', kind: 'primary', onClick: () => { call.join(d.space, { video: true, title: d.chatName }); } } : null,
+    ].filter(Boolean), { onClose: stop }) };
+  });
+  const stopRing = (d) => { if (ringing && ringing.space === d.space) ringing.box.close(); };
+  bus.on('call-cancel', stopRing);
+  bus.on('call-ended', stopRing);
+  bus.on('call-peer-joined', (d) => { if (ringing && ringing.space === d.space && d.userId === state.me.id) ringing.box.close(); });
+}
+
+async function updateBadge() {
+  try {
+    const r = await get('/api/chats');
+    const n = r.chats.reduce((a, c) => a + (c.unread || 0), 0);
+    badge.textContent = n ? String(n) : '';
+    native?.setUnread?.(n);
+  } catch { /* 무시 */ }
+}
+
+// ---------- 시작 ----------
+async function start() {
+  try {
+    const r = await get('/api/me');
+    state.me = r.user;
+    session.set(session.token, r.user);
+  } catch (e) {
+    if (e.status === 401 || !session.user) { viewLogin(); return; }
+    state.me = session.user; // 오프라인: 마지막 정보로
+  }
+  shell();
+  connectLive();
+  updateBadge();
+  // /r/코드 (스터디방 초대 링크), /w/번호 로 들어온 경우
+  const m = /^\/(r|w)\/([a-z0-9]+)$/.exec(location.pathname);
+  if (m) {
+    history.replaceState(null, '', `/${m[1] === 'r' ? `#/room/${m[2]}` : `#/w/${m[2]}`}`);
+  }
+  route();
+}
+
+globalEvents();
+if (native?.getToken && !session.token) {
+  const t = native.getToken();
+  if (t) session.set(t, null);
+}
+if (session.token) start(); else viewLogin();
+
+// 앱 셸(안드로이드)에서 링크로 열 때
+window.pulgoOpen = (path) => {
+  const m = /\/(r|w)\/([a-z0-9]+)/.exec(path || '');
+  if (m) go(m[1] === 'r' ? `#/room/${m[2]}` : `#/w/${m[2]}`);
+};
+
+if ('serviceWorker' in navigator && platform === 'web') navigator.serviceWorker.register('/sw.js').catch(() => {});
+export { openExternal };

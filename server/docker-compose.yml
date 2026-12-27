@@ -1,0 +1,20 @@
+services:
+  pulgo:
+    build: .
+    image: pulgo-server
+    container_name: pulgo
+    restart: unless-stopped
+    environment:
+      PUBLIC_URL: ${PUBLIC_URL:-https://pulgo.begentgroup.com}
+      SIGNUP: ${SIGNUP:-on}
+      # 영상통화 중계(TURN): 영상통화앱(chat.begentgroup.com)의 coturn 을 같이 쓴다. 없으면 STUN 만
+      TURN_HOST: ${TURN_HOST:-}
+      TURN_PORT: ${TURN_PORT:-3478}
+      TURN_SECRET: ${TURN_SECRET:-}
+    ports:
+      - "127.0.0.1:${HOST_PORT:-8099}:3000"
+    volumes:
+      - pulgo-data:/data
+
+volumes:
+  pulgo-data:

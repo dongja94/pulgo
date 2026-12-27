@@ -1,0 +1,455 @@
+// 원격 MCP 서버 (Streamable HTTP, JSON 응답). claude.ai·Claude 앱의 커스텀 커넥터로 쓴다.
+// Claude 가 지금 풀고 있는 문제·노트를 읽고, 설명을 앱 화면으로 보내고, 비슷한 문제·문제집을 만들어 올린다.
+import fs from 'node:fs';
+import { db } from './db.js';
+import { clean, int, json } from './http.js';
+import {
+  wbq, canEdit, readableWb, readableItem, currentOf, itemOut, createWorkbook, addItems, noteImagePath, exportWb, normalizeItem,
+} from './workbooks.js';
+import { addExplanation, aiq, questionImagePath } from './ai.js';
+import { roomq, sessionTranscript, saveSummary, canSeeSession } from './rooms.js';
+
+const PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
+const VERSION = '1.0.0';
+
+const INSTRUCTIONS = `풀고(pulgo) 문제집 앱의 서버입니다. 사용자는 주로 초·중·고 학생이고, 갤럭시탭에서 S펜으로 문제를 풉니다.
+- "이 문제/이 개념 모르겠어", "지금 푸는 거" 라고 하면 get_current_study 로 지금 보고 있는 항목(개념/문제), 학생의 풀이 노트(그림), 제출 기록을 먼저 보세요.
+- 앱에서 "Claude 에게 묻기" 로 보낸 질문은 get_pending_questions 로 확인할 수 있습니다.
+- 설명은 대화에도 쓰고, send_explanation 으로 앱 화면에도 보내세요 (question_id 가 있으면 함께). 앱에는 마크다운과 $수식$(KaTeX) 이 그대로 보입니다.
+- 학생에게 정답을 바로 알려 주기보다 개념을 짚고 단계별로 스스로 풀도록 이끄세요. 학생이 정답을 원하거나 이미 제출했으면 알려 주어도 됩니다. 학생의 노트에서 틀린 부분을 짚어 주세요.
+- "비슷한 문제 내줘" 는 add_similar_problems (문제 하나와 비슷하게, 또는 단원 전체 수준에 맞게). 앱에 바로 나타납니다.
+- 문제집·단원을 새로 만들 때는 create_workbook, add_unit, add_items. 문제 하나는 {kind:"problem", section, title, body, type:"choice"|"short"|"essay", choices, answer, explanation, hints} 이고 개념 설명은 {kind:"concept", title, body} 입니다. 객관식 answer 는 1부터 세는 보기 번호("2"), 단답형은 정답 글자(여러 개 허용이면 "3|셋"), 서술형은 모범 답안입니다.
+- 단원 구성은 보통 개념 → 관련 문제 → (단원 끝) 종합테스트(section:"test") 순서입니다.
+- 그룹스터디 기록은 list_study_sessions → get_study_session 으로 읽고 save_session_summary 로 정리를 남깁니다.`;
+
+const SEC = { main: '본문', test: '종합테스트', extra: '추가문제' };
+const TYPE = { choice: '객관식', short: '단답형', essay: '서술형' };
+const fmtTime = (ms) => (ms ? new Date(ms + 9 * 3600 * 1000).toISOString().slice(0, 16).replace('T', ' ') : '');
+const parse = (s, d) => { try { return JSON.parse(s); } catch { return d; } };
+
+const ITEM_SCHEMA = {
+  type: 'object',
+  properties: {
+    kind: { type: 'string', enum: ['concept', 'problem'] },
+    section: { type: 'string', enum: ['main', 'test', 'extra'], description: 'main=본문(개념·관련문제), test=단원 종합테스트, extra=추가문제' },
+    title: { type: 'string' },
+    body: { type: 'string', description: '마크다운. 수식은 $...$ / $$...$$' },
+    type: { type: 'string', enum: ['choice', 'short', 'essay'] },
+    choices: { type: 'array', items: { type: 'string' }, description: '객관식 보기 (번호 없이)' },
+    answer: { type: 'string', description: '객관식: 1부터 세는 번호, 단답형: 정답(여러 개는 |로), 서술형: 모범 답안' },
+    explanation: { type: 'string', description: '해설 (마크다운)' },
+    hints: { type: 'array', items: { type: 'string' } },
+  },
+  required: ['kind', 'title', 'body'],
+};
+
+export function itemText(it, { withAnswer = true } = {}) {
+  const d = parse(it.data, {});
+  const head = `[${it.kind === 'concept' ? '개념' : '문제'} ${it.id}] ${it.title || ''}${it.unit_title ? ` — 단원 "${it.unit_title}"` : ''}${it.section !== 'main' ? ` (${SEC[it.section]})` : ''}${it.personal_user_id ? ' · 이 학생의 개인 추가문제' : ''}`;
+  const lines = [head, it.body];
+  if (it.kind === 'problem') {
+    lines.push(`유형: ${TYPE[d.type] || d.type}`);
+    if (d.choices?.length) lines.push(d.choices.map((c, i) => `  ${i + 1}) ${c}`).join('\n'));
+    if (withAnswer) {
+      lines.push(`정답: ${d.answer || '(없음)'}`);
+      if (d.explanation) lines.push(`해설: ${d.explanation}`);
+      if (d.hints?.length) lines.push(`힌트: ${d.hints.join(' / ')}`);
+    }
+  }
+  return lines.filter((x) => x !== '').join('\n');
+}
+
+export function mcpRoutes({ oauth }) {
+  class ToolError extends Error {}
+  const err = (m) => { throw new ToolError(m); };
+  const guard = (f) => { try { return f(); } catch (e) { if (e.status) err(e.message); throw e; } };
+
+  const imageBlock = (file) => {
+    if (!fs.existsSync(file)) return null;
+    const buf = fs.readFileSync(file);
+    if (buf.length > 4 * 1024 * 1024) return null;
+    return { type: 'image', data: buf.toString('base64'), mimeType: 'image/png' };
+  };
+
+  const attemptsText = (uid, itemId) => {
+    const list = wbq.attemptsOf.all({ u: uid, w: null, i: itemId }).slice(0, 5);
+    if (!list.length) return '제출 기록: 없음';
+    return `제출 기록 (최근 ${list.length}개):\n${list.map((a) => `- ${fmtTime(a.created_at)} 답 "${a.answer}" → ${a.correct === 1 ? '정답' : a.correct === 0 ? '오답' : '서술형'}${a.duration_ms ? ` (${Math.round(a.duration_ms / 1000)}초)` : ''}`).join('\n')}`;
+  };
+
+  const outline = (w, auth) => {
+    const items = wbq.itemsOfWb.all(w.id, auth.user.id);
+    const lines = [`문제집 "${w.title}" [${w.id}] ${w.subject} ${w.grade} · ${w.owner_id === auth.user.id ? '내 문제집' : `${w.owner_name || w.owner} 님의 문제집`}${canEdit(auth, w) ? ' (고칠 수 있음)' : ''}`];
+    if (w.description) lines.push(w.description);
+    for (const u of wbq.units.all(w.id)) {
+      lines.push(`\n## 단원 [${u.id}] ${u.title}`);
+      for (const it of items.filter((x) => x.unit_id === u.id)) {
+        const d = it.kind === 'problem' ? parse(it.data, {}) : {};
+        lines.push(`- [${it.id}] ${it.kind === 'concept' ? '개념' : `문제(${TYPE[d.type] || ''})`} ${it.title}${it.section !== 'main' ? ` · ${SEC[it.section]}` : ''}${it.personal_user_id ? ' · 개인' : ''}`);
+      }
+    }
+    return lines.join('\n');
+  };
+
+  const tools = {
+    get_current_study: {
+      description: '학생이 지금 앱에서 보고 있는 항목(개념 설명 또는 문제)의 전체 내용, 정답·해설, 학생의 풀이 노트(손글씨 그림)와 제출 기록, 아직 답하지 않은 질문. "이거 모르겠어" 같은 질문에 먼저 부르세요.',
+      inputSchema: { type: 'object', properties: { workbook_id: { type: 'integer', description: '특정 문제집의 위치 (선택)' } } },
+      annotations: { title: '지금 공부하는 곳', readOnlyHint: true },
+      run(auth, a) {
+        const cur = currentOf(auth, int(a.workbook_id));
+        if (!cur) return '아직 문제집을 연 기록이 없습니다. list_workbooks 로 문제집을 찾으세요.';
+        const { w, it, pos } = cur;
+        const out = [`문제집 "${w.title}" [${w.id}] · 위치 갱신 ${fmtTime(pos.updated_at)}${pos.device ? ` (${pos.device})` : ''}`];
+        if (!it) return `${out[0]}\n지금 항목을 찾을 수 없습니다. get_workbook 으로 목차를 보세요.`;
+        out.push('', itemText(it), '');
+        if (it.kind === 'problem') out.push(attemptsText(auth.user.id, it.id));
+        const note = wbq.note.get(auth.user.id, it.id);
+        if (note?.typed) out.push(`학생이 타자로 쓴 메모: ${note.typed}`);
+        const pend = aiq.pendingAi.all(auth.user.id).filter((x) => x.item_id === it.id);
+        if (pend.length) out.push(`\n앱에서 보낸 질문 (question_id ${pend[0].id}): "${pend[0].text}" — 답은 send_explanation(question_id=${pend[0].id}) 로 보내세요.`);
+        const content = [{ type: 'text', text: out.join('\n') }];
+        const img = note?.has_image ? imageBlock(noteImagePath(auth.user.id, it.id)) : null;
+        if (img) content.push({ type: 'text', text: '아래는 학생의 풀이 노트(S펜 손글씨)입니다.' }, img);
+        return { content };
+      },
+    },
+
+    get_pending_questions: {
+      description: '학생이 앱의 "Claude 에게 묻기" 로 보낸, 아직 답하지 않은 질문들과 그 문제 내용·노트 그림.',
+      inputSchema: { type: 'object', properties: {} },
+      annotations: { title: '답하지 않은 질문', readOnlyHint: true },
+      run(auth) {
+        const list = aiq.pendingAi.all(auth.user.id);
+        if (!list.length) return '답하지 않은 질문이 없습니다. get_current_study 로 지금 보는 문제를 확인할 수 있습니다.';
+        const content = [];
+        for (const x of list.slice(0, 3)) {
+          const it = x.item_id ? wbq.item.get(x.item_id) : null;
+          content.push({ type: 'text', text: `질문 ${x.id} (${fmtTime(x.created_at)}): "${x.text}"\n${it ? itemText(it) : '(문제 정보 없음)'}${it ? `\n${attemptsText(auth.user.id, it.id)}` : ''}` });
+          const img = x.has_image ? imageBlock(questionImagePath(x.id)) : null;
+          if (img) content.push({ type: 'text', text: `질문 ${x.id} 를 보낼 때의 풀이 노트:` }, img);
+        }
+        if (list.length > 3) content.push({ type: 'text', text: `그 밖에 ${list.length - 3}개가 더 있습니다.` });
+        return { content };
+      },
+    },
+
+    send_explanation: {
+      description: '설명을 학생의 앱 화면으로 보낸다 (지금 보고 있는 문제 옆에 바로 뜬다). 마크다운과 $수식$ 을 쓸 수 있다.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          text: { type: 'string', description: '설명 (마크다운, 수식 $...$)' },
+          item_id: { type: 'integer', description: '어느 항목에 대한 설명인지 (모르면 비움: 지금 위치)' },
+          question_id: { type: 'integer', description: '앱에서 보낸 질문 번호 (있으면)' },
+          question: { type: 'string', description: '학생의 질문 요약 (선택)' },
+        },
+        required: ['text'],
+      },
+      annotations: { title: '앱으로 설명 보내기', readOnlyHint: false, destructiveHint: false },
+      run(auth, a) {
+        let itemId = int(a.item_id);
+        let question = clean(a.question, 2000);
+        const qid = int(a.question_id);
+        if (qid) {
+          const x = aiq.question.get(qid);
+          if (!x || x.user_id !== auth.user.id) err(`질문 ${qid} 이(가) 없습니다.`);
+          itemId = itemId || x.item_id;
+          question = question || x.text;
+        }
+        if (itemId) guard(() => readableItem(auth, itemId));
+        else itemId = currentOf(auth)?.it?.id ?? null;
+        const e = guard(() => addExplanation(auth.user.id, { itemId, questionId: qid, question, text: a.text, source: 'claude', author: 'Claude' }));
+        return `앱 화면으로 설명을 보냈습니다 (설명 번호 ${e.id}${itemId ? `, 항목 ${itemId}` : ''}).`;
+      },
+    },
+
+    list_workbooks: {
+      description: '학생이 볼 수 있는 문제집 목록 (내 문제집, 공유받은 문제집, 스터디방 문제집). 최근에 푼 순서.',
+      inputSchema: { type: 'object', properties: { query: { type: 'string' }, include_public: { type: 'boolean', description: '공개 문제집도 포함' } } },
+      annotations: { title: '문제집 목록', readOnlyHint: true },
+      run(auth, a) {
+        const seen = new Map();
+        for (const w of [...wbq.mine.all(auth.user.id), ...wbq.shared.all({ u: auth.user.id }), ...(a.include_public ? wbq.publicList.all() : [])]) if (!seen.has(w.id)) seen.set(w.id, w);
+        const word = clean(a.query, 80).toLowerCase();
+        const recent = new Map(wbq.recentPos.all(auth.user.id).map((p) => [p.workbook_id, p.updated_at]));
+        const list = [...seen.values()].filter((w) => !word || `${w.title} ${w.subject} ${w.grade}`.toLowerCase().includes(word))
+          .sort((x, y) => (recent.get(y.id) || 0) - (recent.get(x.id) || 0) || y.updated_at - x.updated_at).slice(0, 100);
+        if (!list.length) return '문제집이 없습니다. create_workbook 으로 만들 수 있습니다.';
+        return list.map((w) => {
+          const c = wbq.counts.get({ w: w.id });
+          return `- [${w.id}] ${w.title} · ${w.subject || '과목 없음'} ${w.grade} · 단원 ${c.units}, 개념 ${c.concepts}, 문제 ${c.problems} · ${w.owner_id === auth.user.id ? '내 것' : `${w.owner_name || w.owner} 님`}${recent.has(w.id) ? ` · 최근 ${fmtTime(recent.get(w.id))}` : ''}`;
+        }).join('\n');
+      },
+    },
+
+    get_workbook: {
+      description: '문제집의 목차: 단원과 항목(개념·문제) 번호·제목.',
+      inputSchema: { type: 'object', properties: { workbook_id: { type: 'integer' } }, required: ['workbook_id'] },
+      annotations: { title: '문제집 목차', readOnlyHint: true },
+      run(auth, a) { return outline(guard(() => readableWb(auth, a.workbook_id)), auth); },
+    },
+
+    get_items: {
+      description: '항목(개념·문제)의 전체 내용과 정답·해설. item_ids 또는 unit_id(단원 전체) 중 하나.',
+      inputSchema: { type: 'object', properties: { item_ids: { type: 'array', items: { type: 'integer' } }, unit_id: { type: 'integer' } } },
+      annotations: { title: '항목 내용', readOnlyHint: true },
+      run(auth, a) {
+        let list = [];
+        if (a.unit_id) {
+          const u = wbq.unit.get(int(a.unit_id, -1));
+          if (!u) err('단원이 없습니다.');
+          guard(() => readableWb(auth, u.workbook_id));
+          list = wbq.itemsOfUnit.all(u.id, auth.user.id).map((it) => ({ ...it, unit_title: u.title }));
+        } else {
+          for (const id of (a.item_ids || []).slice(0, 40)) list.push(guard(() => readableItem(auth, id)).it);
+        }
+        if (!list.length) return '항목이 없습니다.';
+        return list.map((it) => itemText(it)).join('\n\n---\n\n');
+      },
+    },
+
+    get_attempts: {
+      description: '학생의 풀이(제출) 기록과 정답률. 약한 부분을 찾거나 복습 문제를 낼 때.',
+      inputSchema: { type: 'object', properties: { workbook_id: { type: 'integer' }, item_id: { type: 'integer' } } },
+      annotations: { title: '풀이 기록', readOnlyHint: true },
+      run(auth, a) {
+        const list = wbq.attemptsOf.all({ u: auth.user.id, w: int(a.workbook_id), i: int(a.item_id) });
+        if (!list.length) return '제출 기록이 없습니다.';
+        const graded = list.filter((x) => x.correct !== null);
+        const ok = graded.filter((x) => x.correct === 1).length;
+        const wrong = new Map();
+        for (const x of list) if (x.correct === 0) wrong.set(x.item_id, x);
+        return [
+          `제출 ${list.length}번, 채점된 것 중 정답 ${ok}/${graded.length}`,
+          wrong.size ? `틀린 적 있는 문제: ${[...wrong.values()].map((x) => `[${x.item_id}] ${x.item_title} (${x.unit_title})`).join(', ')}` : '',
+          '',
+          ...list.slice(0, 60).map((x) => `- ${fmtTime(x.created_at)} [${x.item_id}] ${x.item_title} · "${x.answer}" → ${x.correct === 1 ? '정답' : x.correct === 0 ? '오답' : '서술형'} · ${x.workbook_title}`),
+        ].filter((s, i) => s !== '' || i === 2).join('\n');
+      },
+    },
+
+    add_similar_problems: {
+      description: '비슷한 문제를 만들어 앱에 넣는다. item_id 를 주면 그 문제와 비슷한 문제로, unit_id 만 주면 그 단원의 추가문제로. 다른 사람의 문제집이면 이 학생에게만 보이는 개인 추가문제가 된다. 앱에 바로 나타난다.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          item_id: { type: 'integer', description: '비슷하게 만들 원래 문제' },
+          unit_id: { type: 'integer', description: '넣을 단원 (item_id 가 있으면 생략 가능)' },
+          problems: { type: 'array', items: ITEM_SCHEMA, description: '만든 문제들 (kind 는 problem)' },
+        },
+        required: ['problems'],
+      },
+      annotations: { title: '비슷한 문제 추가', readOnlyHint: false, destructiveHint: false },
+      run(auth, a) {
+        let unitId = int(a.unit_id);
+        const similar = int(a.item_id);
+        if (similar) unitId = unitId || guard(() => readableItem(auth, similar)).it.unit_id;
+        if (!unitId) err('item_id 나 unit_id 가 필요합니다.');
+        const probs = (a.problems || []).map((p) => ({ ...p, kind: 'problem' }));
+        if (!probs.length) err('문제가 없습니다.');
+        const r = guard(() => addItems(auth, unitId, probs, { similarTo: similar, author: 'ai', personal: null }));
+        return `문제 ${r.ids.length}개를 "${r.workbook.title}" 의 단원 "${r.unit.title}" 에 ${r.personal ? '이 학생의 개인 추가문제로' : '추가문제로'} 넣었습니다 (번호 ${r.ids.join(', ')}). 앱에 바로 보입니다.`;
+      },
+    },
+
+    create_workbook: {
+      description: '새 문제집을 만든다 (사용자의 문제집, 처음에는 비공개). 단원마다 개념 설명 → 관련 문제 → 종합테스트(section "test") 로 구성한다.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          title: { type: 'string' }, subject: { type: 'string' }, grade: { type: 'string', description: '예: 중1, 초5' },
+          description: { type: 'string' }, cover: { type: 'string', description: '표지 이모지 하나' },
+          units: { type: 'array', items: { type: 'object', properties: { title: { type: 'string' }, summary: { type: 'string' }, items: { type: 'array', items: ITEM_SCHEMA } }, required: ['title'] } },
+        },
+        required: ['title', 'units'],
+      },
+      annotations: { title: '문제집 만들기', readOnlyHint: false, destructiveHint: false },
+      run(auth, a) {
+        const id = createWorkbook(auth.user.id, a, 'ai');
+        const c = wbq.counts.get({ w: id });
+        return `문제집 "${clean(a.title, 120)}" [${id}] 을 만들었습니다 (단원 ${c.units}, 개념 ${c.concepts}, 문제 ${c.problems}). 앱의 "내 문제집" 에 보입니다. 공개·공유는 앱에서 정합니다.`;
+      },
+    },
+
+    add_unit: {
+      description: '내 문제집에 단원을 더한다 (항목 포함 가능).',
+      inputSchema: { type: 'object', properties: { workbook_id: { type: 'integer' }, title: { type: 'string' }, summary: { type: 'string' }, items: { type: 'array', items: ITEM_SCHEMA } }, required: ['workbook_id', 'title'] },
+      annotations: { title: '단원 추가', readOnlyHint: false, destructiveHint: false },
+      run(auth, a) {
+        const w = guard(() => readableWb(auth, a.workbook_id));
+        if (!canEdit(auth, w)) err('이 문제집의 주인만 단원을 더할 수 있습니다. 비슷한 문제는 add_similar_problems 를 쓰세요.');
+        const unitId = Number(db.prepare('INSERT INTO units (workbook_id, ord, title, summary) VALUES (?, ?, ?, ?)').run(w.id, wbq.maxUnitOrd.get(w.id).m + 1, clean(a.title, 200), clean(a.summary, 2000)).lastInsertRowid);
+        const r = a.items?.length ? guard(() => addItems(auth, unitId, a.items, { author: 'ai', personal: false })) : { ids: [] };
+        return `단원 "${clean(a.title, 200)}" [${unitId}] 을 만들고 항목 ${r.ids.length}개를 넣었습니다.`;
+      },
+    },
+
+    add_items: {
+      description: '단원에 개념·문제를 더한다. 내 문제집이면 그대로, 남의 문제집이면 나만 보는 추가문제로 들어간다.',
+      inputSchema: { type: 'object', properties: { unit_id: { type: 'integer' }, items: { type: 'array', items: ITEM_SCHEMA } }, required: ['unit_id', 'items'] },
+      annotations: { title: '항목 추가', readOnlyHint: false, destructiveHint: false },
+      run(auth, a) {
+        const r = guard(() => addItems(auth, a.unit_id, a.items, { author: 'ai', personal: null }));
+        return `항목 ${r.ids.length}개를 단원 "${r.unit.title}" 에 넣었습니다${r.personal ? ' (개인 추가문제)' : ''}. 번호 ${r.ids.join(', ')}`;
+      },
+    },
+
+    update_item: {
+      description: '내 문제집의 항목을 고친다 (주어진 필드만 바뀜).',
+      inputSchema: { type: 'object', properties: { item_id: { type: 'integer' }, ...ITEM_SCHEMA.properties }, required: ['item_id'] },
+      annotations: { title: '항목 고치기', readOnlyHint: false, destructiveHint: false },
+      run(auth, a) {
+        const { it, w } = guard(() => readableItem(auth, a.item_id));
+        if (!canEdit(auth, w) && it.personal_user_id !== auth.user.id) err('고칠 수 없는 항목입니다.');
+        const cur = itemOut(it, true);
+        const merged = { ...cur, ...Object.fromEntries(Object.entries(a).filter(([k, v]) => k !== 'item_id' && v !== undefined)) };
+        const n = normalizeItem({ ...merged, data: undefined });
+        db.prepare('UPDATE items SET kind = ?, section = ?, title = ?, body = ?, data = ?, updated_at = ? WHERE id = ?')
+          .run(n.kind, it.personal_user_id ? 'extra' : n.section, n.title, n.body, JSON.stringify(n.data), Date.now(), it.id);
+        return `항목 ${it.id} 을 고쳤습니다.`;
+      },
+    },
+
+    export_workbook: {
+      description: '문제집 전체를 JSON 으로 (다른 문제집을 참고해 새로 만들 때).',
+      inputSchema: { type: 'object', properties: { workbook_id: { type: 'integer' } }, required: ['workbook_id'] },
+      annotations: { title: '문제집 내보내기', readOnlyHint: true },
+      run(auth, a) { const w = guard(() => readableWb(auth, a.workbook_id)); return JSON.stringify(exportWb(w, auth)); },
+    },
+
+    get_discussion: {
+      description: '문제집이나 항목에 달린 학습토론 글.',
+      inputSchema: { type: 'object', properties: { workbook_id: { type: 'integer' }, item_id: { type: 'integer' } }, required: ['workbook_id'] },
+      annotations: { title: '학습토론 보기', readOnlyHint: true },
+      run(auth, a) {
+        const w = guard(() => readableWb(auth, a.workbook_id));
+        const list = wbq.comments.all({ w: w.id, i: int(a.item_id), all: a.item_id ? 0 : 1 });
+        if (!list.length) return '토론 글이 없습니다.';
+        return list.map((c) => `- ${fmtTime(c.created_at)} ${c.name || c.username}${c.item_id ? ` (항목 ${c.item_id})` : ''}${c.parent_id ? ' ↳' : ''}: ${c.text}`).join('\n');
+      },
+    },
+
+    add_discussion: {
+      description: '학습토론에 글을 남긴다 (사용자가 부탁할 때만). 글 앞에 🤖 가 붙는다.',
+      inputSchema: { type: 'object', properties: { workbook_id: { type: 'integer' }, item_id: { type: 'integer' }, text: { type: 'string' } }, required: ['workbook_id', 'text'] },
+      annotations: { title: '학습토론 글쓰기', readOnlyHint: false, destructiveHint: false },
+      run(auth, a) {
+        const w = guard(() => readableWb(auth, a.workbook_id));
+        const itemId = int(a.item_id);
+        if (itemId && guard(() => readableItem(auth, itemId)).it.workbook_id !== w.id) err('다른 문제집의 항목입니다.');
+        const id = Number(wbq.insertComment.run(w.id, itemId, auth.user.id, null, `🤖 ${clean(a.text, 3900)}`, Date.now()).lastInsertRowid);
+        return `토론 글을 남겼습니다 (번호 ${id}).`;
+      },
+    },
+
+    list_study_sessions: {
+      description: '내가 참가한 그룹스터디방과 최근 스터디 기록(세션) 목록.',
+      inputSchema: { type: 'object', properties: {} },
+      annotations: { title: '스터디 기록 목록', readOnlyHint: true },
+      run(auth) {
+        const rooms = roomq.myRooms.all(auth.user.id);
+        if (!rooms.length) return '참가한 스터디방이 없습니다.';
+        const out = [];
+        for (const r of rooms.slice(0, 20)) {
+          out.push(`## 스터디방 "${r.title}" (코드 ${r.code}) · 문제집 "${r.workbook_title}" [${r.workbook_id}]`);
+          for (const s of roomq.sessionsOf.all(r.id).slice(0, 10)) {
+            out.push(`- 세션 ${s.id}: ${fmtTime(s.started_at)} ~ ${s.ended_at ? fmtTime(s.ended_at).slice(11) : '진행 중'} · ${JSON.parse(s.participants || '[]').join(', ')} · 이벤트 ${s.event_count}${s.summary ? ' · 정리됨' : ''}`);
+          }
+        }
+        return out.join('\n');
+      },
+    },
+
+    get_study_session: {
+      description: '그룹스터디 세션 하나의 기록 (누가 언제 어떤 문제로 이동하고, 무슨 이야기를 하고, 어떤 답을 냈는지). 요약·정리용.',
+      inputSchema: { type: 'object', properties: { session_id: { type: 'integer' } }, required: ['session_id'] },
+      annotations: { title: '스터디 기록 읽기', readOnlyHint: true },
+      run(auth, a) {
+        const s = roomq.session.get(int(a.session_id, -1));
+        if (!s || !canSeeSession(auth, s)) err('세션이 없습니다.');
+        const t = sessionTranscript(s.id);
+        return `스터디방 "${s.room_title}" 세션 ${s.id} (${fmtTime(s.started_at)} ~ ${fmtTime(s.ended_at)})\n참가: ${JSON.parse(s.participants || '[]').join(', ')}\n${s.summary ? `이미 있는 정리:\n${s.summary}\n` : ''}\n${t.text || '(기록 없음)'}`;
+      },
+    },
+
+    save_session_summary: {
+      description: '그룹스터디 세션의 정리(요약, 배운 개념, 틀린 문제, 다음에 할 일)를 저장한다. 스터디방 멤버 모두에게 보인다.',
+      inputSchema: { type: 'object', properties: { session_id: { type: 'integer' }, summary: { type: 'string', description: '마크다운' } }, required: ['session_id', 'summary'] },
+      annotations: { title: '스터디 정리 저장', readOnlyHint: false, destructiveHint: false },
+      run(auth, a) {
+        const s = roomq.session.get(int(a.session_id, -1));
+        if (!s || !canSeeSession(auth, s)) err('세션이 없습니다.');
+        saveSummary(s.id, a.summary, 'Claude');
+        return `세션 ${s.id} 정리를 저장했습니다. 앱의 스터디방 → 기록에서 보입니다.`;
+      },
+    },
+  };
+
+  const toolList = Object.entries(tools).map(([name, t]) => ({ name, description: t.description, inputSchema: t.inputSchema, annotations: t.annotations }));
+
+  function rpc(auth, msg) {
+    const { id, method, params = {} } = msg || {};
+    const reply = (result) => ({ jsonrpc: '2.0', id, result });
+    const error = (code, message) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } });
+    if (!msg || msg.jsonrpc !== '2.0' || typeof method !== 'string') return error(-32600, 'Invalid Request');
+    if (id === undefined) return null;
+    switch (method) {
+      case 'initialize':
+        return reply({
+          protocolVersion: PROTOCOLS.includes(params.protocolVersion) ? params.protocolVersion : PROTOCOLS[0],
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: { name: 'pulgo', title: '풀고 문제집', version: VERSION },
+          instructions: INSTRUCTIONS,
+        });
+      case 'ping': return reply({});
+      case 'tools/list': return reply({ tools: toolList });
+      case 'tools/call': {
+        const t = tools[params.name];
+        if (!t) return error(-32602, `없는 도구입니다: ${params.name}`);
+        try {
+          const r = t.run(auth, params.arguments || {});
+          return reply(typeof r === 'string' ? { content: [{ type: 'text', text: r }] } : r);
+        } catch (e) {
+          if (!(e instanceof ToolError)) console.error(new Date().toISOString(), 'mcp', params.name, e);
+          return reply({ content: [{ type: 'text', text: e instanceof ToolError ? e.message : `서버 오류가 났습니다: ${e.message}` }], isError: true });
+        }
+      }
+      case 'resources/list': return reply({ resources: [] });
+      case 'prompts/list': return reply({ prompts: [] });
+      default: return error(-32601, `Method not found: ${method}`);
+    }
+  }
+
+  async function handle(req, res) {
+    oauth.cors(res);
+    if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
+    if (req.method !== 'POST') {
+      res.writeHead(405, { allow: 'POST, OPTIONS', 'content-type': 'application/json; charset=utf-8' });
+      return res.end(JSON.stringify({ error: 'POST 로 보내세요' }));
+    }
+    const auth = oauth.mcpAuth(req);
+    if (!auth) return oauth.unauthorized(req, res);
+    const chunks = [];
+    let n = 0;
+    for await (const c of req) {
+      n += c.length;
+      if (n > 4 * 1024 * 1024) return json(res, 413, { jsonrpc: '2.0', id: null, error: { code: -32600, message: '요청이 너무 큽니다' } });
+      chunks.push(c);
+    }
+    let body;
+    try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch {
+      return json(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+    }
+    if (Array.isArray(body)) {
+      const out = body.map((m) => rpc(auth, m)).filter(Boolean);
+      if (!out.length) { res.writeHead(202); return res.end(); }
+      return json(res, 200, out);
+    }
+    const out = rpc(auth, body);
+    if (!out) { res.writeHead(202); return res.end(); }
+    json(res, 200, out);
+  }
+
+  return { handle };
+}

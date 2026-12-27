@@ -1,0 +1,34 @@
+{
+  "name": "pulgo-desktop",
+  "productName": "Pulgo",
+  "version": "1.0.0",
+  "description": "풀고 PC 앱 (문제집·노트·친구와 함께 공부)",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "start:local": "electron . --server=http://localhost:3999",
+    "dist": "electron-builder --win nsis"
+  },
+  "build": {
+    "appId": "com.begent.pulgo.desktop",
+    "productName": "Pulgo",
+    "artifactName": "Pulgo-Setup-${version}.${ext}",
+    "directories": { "output": "dist", "buildResources": "build" },
+    "files": ["main.js", "preload.js", "offline.html", "assets/**", "package.json"],
+    "win": { "target": "nsis", "icon": "build/icon.png" },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "shortcutName": "풀고",
+      "uninstallDisplayName": "풀고",
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "runAfterFinish": true
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  }
+}

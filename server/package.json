@@ -1,0 +1,12 @@
+{
+  "name": "pulgo",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "풀고 — 문제집·풀이 노트·그룹스터디·Claude 커넥터 서버 (의존성 없음, Node 24)",
+  "scripts": {
+    "start": "node --no-warnings=ExperimentalWarning src/index.js",
+    "test": "node --no-warnings=ExperimentalWarning test/smoke.mjs"
+  },
+  "engines": { "node": ">=24" }
+}

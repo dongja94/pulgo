@@ -1,0 +1,267 @@
+// 서버 스모크 테스트: 임시 DATA_DIR 로 서버를 띄우고 주요 흐름을 확인한다.  npm test
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+
+const PORT = 3900 + Math.floor(Math.random() * 90);
+const BASE = `http://127.0.0.1:${PORT}`;
+const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'pulgo-test-'));
+const srv = spawn(process.execPath, ['--no-warnings=ExperimentalWarning', path.join(import.meta.dirname, '..', 'src', 'index.js')], {
+  env: { ...process.env, PORT: String(PORT), DATA_DIR: DATA }, stdio: ['ignore', 'pipe', 'inherit'],
+});
+await new Promise((ok) => srv.stdout.once('data', ok));
+
+let failed = false;
+const step = async (name, fn) => {
+  try { await fn(); console.log('✓', name); } catch (e) { failed = true; console.error('✗', name, e); }
+};
+
+async function api(token, method, p, body) {
+  const res = await fetch(BASE + p, {
+    method, headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(`${method} ${p} → ${res.status} ${data.error}`), { status: res.status });
+  return data;
+}
+
+// SSE: clientId 를 받고 이벤트를 모은다
+async function stream(token) {
+  const res = await fetch(`${BASE}/api/events?token=${token}`);
+  const reader = res.body.getReader();
+  const events = [];
+  let buf = '';
+  let resolveHello;
+  const hello = new Promise((r) => { resolveHello = r; });
+  (async () => {
+    const dec = new TextDecoder();
+    for (;;) {
+      const { value, done } = await reader.read().catch(() => ({ done: true }));
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        const chunk = buf.slice(0, i);
+        buf = buf.slice(i + 2);
+        const ev = /event: (.*)/.exec(chunk)?.[1];
+        const data = /data: (.*)/.exec(chunk)?.[1];
+        if (!ev) continue;
+        const d = JSON.parse(data);
+        if (ev === 'hello') resolveHello(d.clientId);
+        events.push({ ev, d });
+      }
+    }
+  })();
+  return { clientId: await hello, events, close: () => reader.cancel(), wait: async (ev, n = 30) => {
+    for (let k = 0; k < n; k++) { const e = events.find((x) => x.ev === ev); if (e) return e.d; await new Promise((r) => setTimeout(r, 50)); }
+    throw new Error(`이벤트 ${ev} 가 오지 않음`);
+  } };
+}
+
+let A; let B; let wb; let unit1; let probChoice; let probShort; let apiToken; let s1;
+const sample = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', '..', 'samples', '중1-수학-정수와유리수.pulgo.json'), 'utf8'));
+
+await step('가입·로그인', async () => {
+  A = (await api(null, 'POST', '/api/signup', { username: 'alice', password: 'secret12', name: '앨리스' })).token;
+  B = (await api(null, 'POST', '/api/signup', { username: 'bob', password: 'secret12', name: '밥', role: 'teacher' })).token;
+  const me = await api(A, 'GET', '/api/me');
+  assert.equal(me.user.isAdmin, true);
+  await assert.rejects(api(null, 'POST', '/api/login', { username: 'alice', password: 'nope' }));
+});
+
+await step('문제집 가져오기·조회 (정답 숨김)', async () => {
+  const r = await api(A, 'POST', '/api/workbooks/import', sample);
+  wb = (await api(A, 'GET', `/api/workbooks/${r.workbook.id}`)).workbook;
+  assert.equal(wb.units.length, 2);
+  unit1 = wb.units[0];
+  probChoice = unit1.items.find((i) => i.kind === 'problem' && i.type === 'choice');
+  probShort = unit1.items.find((i) => i.type === 'short');
+  assert.equal(probChoice.answer, '2'); // 주인은 정답을 본다
+  await assert.rejects(api(B, 'GET', `/api/workbooks/${wb.id}`)); // 비공개
+  await api(A, 'PUT', `/api/workbooks/${wb.id}/sharing`, { visibility: 'users', users: ['bob'] });
+  const wbB = (await api(B, 'GET', `/api/workbooks/${wb.id}`)).workbook;
+  assert.equal(wbB.units[0].items.find((i) => i.id === probChoice.id).answer, undefined);
+  const shared = await api(B, 'GET', '/api/workbooks?scope=shared');
+  assert.equal(shared.workbooks.length, 1);
+});
+
+let sa;
+await step('위치 동기화 + 다른 기기 알림', async () => {
+  sa = await stream(A);
+  await api(A, 'PUT', '/api/position', { itemId: probChoice.id, device: '갤럭시탭' });
+  const ev = await sa.wait('position');
+  assert.equal(ev.itemId, probChoice.id);
+  const cur = await api(A, 'GET', '/api/position');
+  assert.equal(cur.itemId, probChoice.id);
+});
+
+await step('노트 저장·제출 채점', async () => {
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  await api(A, 'PUT', `/api/items/${probChoice.id}/note`, { strokes: [{ id: 's1', c: '#000', w: 2, p: [[1, 2, 0.5, 0]] }], image: png });
+  const n = await api(A, 'GET', `/api/items/${probChoice.id}/note`);
+  assert.equal(n.strokes.length, 1);
+  const wrong = await api(A, 'POST', `/api/items/${probChoice.id}/attempts`, { answer: '1', strokes: [] });
+  assert.equal(wrong.correct, 0);
+  const ok = await api(A, 'POST', `/api/items/${probChoice.id}/attempts`, { answer: '2', strokes: n.strokes, durationMs: 4000 });
+  assert.equal(ok.correct, 1);
+  const s = await api(A, 'POST', `/api/items/${probShort.id}/attempts`, { answer: ' 3 개 ' });
+  assert.equal(s.correct, 1);
+  const list = await api(A, 'GET', `/api/attempts?workbookId=${wb.id}`);
+  assert.equal(list.attempts.length, 3);
+  const one = await api(A, 'GET', `/api/attempts/${ok.attemptId}`);
+  assert.equal(one.attempt.strokes.length, 1);
+});
+
+await step('선생님에게 질문 → 답이 앱으로', async () => {
+  const sb = await stream(B);
+  const qq = await api(A, 'POST', '/api/questions', { itemId: probChoice.id, text: '왜 2번이에요?', to: 'bob' });
+  await sb.wait('question');
+  const inbox = await api(B, 'GET', '/api/questions?box=inbox');
+  assert.equal(inbox.questions[0].id, qq.question.id);
+  await api(B, 'POST', `/api/questions/${qq.question.id}/answer`, { text: '해저는 **음수**예요' });
+  const ev = await sa.wait('explanation');
+  assert.equal(ev.source, 'person');
+  sb.close();
+});
+
+await step('MCP: 지금 문제 보기·설명 보내기·비슷한 문제', async () => {
+  apiToken = (await api(A, 'POST', '/api/tokens', { name: 'test' })).token;
+  const mcp = async (method, params = {}) => {
+    const res = await fetch(`${BASE}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${apiToken}` }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+    return (await res.json()).result;
+  };
+  const unauth = await fetch(`${BASE}/mcp`, { method: 'POST', body: '{}' });
+  assert.equal(unauth.status, 401);
+  const init = await mcp('initialize', { protocolVersion: '2025-06-18' });
+  assert.equal(init.serverInfo.name, 'pulgo');
+  const tl = await mcp('tools/list');
+  assert.ok(tl.tools.length >= 15);
+  await api(A, 'POST', '/api/questions', { itemId: probChoice.id, text: 'AI야 이거 설명해줘', to: 'ai' });
+  const cur = await mcp('tools/call', { name: 'get_current_study', arguments: {} });
+  assert.ok(cur.content[0].text.includes('부호로 나타내기'), cur.content[0].text);
+  assert.ok(cur.content[0].text.includes('question_id'));
+  assert.equal(cur.content.at(-1).type, 'image');
+  const pend = await mcp('tools/call', { name: 'get_pending_questions', arguments: {} });
+  const qid = Number(/질문 (\d+)/.exec(pend.content[0].text)[1]);
+  sa.events.length = 0;
+  const sent = await mcp('tools/call', { name: 'send_explanation', arguments: { text: '해발의 반대는 해저 → $-80$', question_id: qid } });
+  assert.ok(!sent.isError, sent.content[0].text);
+  const ev = await sa.wait('explanation');
+  assert.equal(ev.source, 'claude');
+  assert.equal(ev.itemId, probChoice.id);
+  const sim = await mcp('tools/call', { name: 'add_similar_problems', arguments: { item_id: probChoice.id, problems: [{ kind: 'problem', title: '비슷한 문제', body: '영하 3도를 부호로?', type: 'choice', choices: ['+3', '-3'], answer: '-3' }] } });
+  assert.ok(!sim.isError, sim.content[0].text);
+  await sa.wait('items-added');
+  const wb2 = (await api(A, 'GET', `/api/workbooks/${wb.id}`)).workbook;
+  const added = wb2.units[0].items.find((i) => i.title === '비슷한 문제');
+  assert.equal(added.section, 'extra');
+  assert.equal(added.answer, '2'); // 보기 글 → 번호
+  // 공유받은 사람(B)이 비슷한 문제를 만들면 B 에게만 보인다
+  const bt = (await api(B, 'POST', '/api/tokens', { name: 't' })).token;
+  const r = await fetch(`${BASE}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${bt}` }, body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'add_items', arguments: { unit_id: unit1.id, items: [{ kind: 'problem', title: '밥 전용', body: 'x', type: 'short', answer: '1' }] } } }) });
+  assert.ok((await r.json()).result.content[0].text.includes('개인'));
+  const wbA = (await api(A, 'GET', `/api/workbooks/${wb.id}`)).workbook;
+  assert.ok(!wbA.units[0].items.some((i) => i.title === '밥 전용'));
+  const cw = await mcp('tools/call', { name: 'create_workbook', arguments: { title: 'AI 문제집', units: [{ title: '단원', items: [{ kind: 'concept', title: '개념', body: '설명' }, { kind: 'problem', section: 'test', title: 't', body: '1+1?', type: 'short', answer: '2' }] }] } });
+  assert.ok(cw.content[0].text.includes('개념 1, 문제 1'), cw.content[0].text);
+  const att = await mcp('tools/call', { name: 'get_attempts', arguments: { workbook_id: wb.id } });
+  assert.ok(att.content[0].text.includes('정답 2/3'), att.content[0].text);
+});
+
+let chatId;
+await step('친구·대화·통화 시그널', async () => {
+  await api(A, 'POST', '/api/friends', { username: 'bob' });
+  const fr = await api(B, 'GET', '/api/friends');
+  assert.equal(fr.friends[0].username, 'alice');
+  chatId = (await api(A, 'POST', '/api/chats', { usernames: ['bob'] })).chat.id;
+  assert.equal((await api(A, 'POST', '/api/chats', { usernames: ['bob'] })).chat.id, chatId); // 1:1 재사용
+  const sb = await stream(B);
+  await api(A, 'POST', `/api/chats/${chatId}/messages`, { text: '안녕' });
+  assert.equal((await sb.wait('message')).text, '안녕');
+  const chats = await api(B, 'GET', '/api/chats');
+  assert.equal(chats.chats[0].unread, 1);
+  const j = await api(A, 'POST', '/api/calls/join', { space: `c${chatId}`, clientId: sa.clientId, video: true });
+  assert.equal(j.participants.length, 0);
+  await sb.wait('call-ring');
+  const j2 = await api(B, 'POST', '/api/calls/join', { space: `c${chatId}`, clientId: sb.clientId, video: true });
+  assert.equal(j2.participants[0].clientId, sa.clientId);
+  await api(B, 'POST', '/api/rtc', { space: `c${chatId}`, clientId: sb.clientId, to: sa.clientId, signal: { type: 'offer', sdp: 'x' } });
+  assert.equal((await sa.wait('rtc')).signal.type, 'offer');
+  await api(B, 'POST', '/api/calls/leave', { space: `c${chatId}`, clientId: sb.clientId });
+  await api(A, 'POST', '/api/calls/leave', { space: `c${chatId}`, clientId: sa.clientId });
+  const msgs = await api(A, 'GET', `/api/chats/${chatId}/messages`);
+  assert.ok(msgs.messages.at(-1).text.includes('통화가 끝났습니다'));
+  sb.close();
+});
+
+await step('스터디방: 참가·화면 이동·판서·기록 다시 보기', async () => {
+  const room = (await api(A, 'POST', '/api/rooms', { workbookId: wb.id, title: '수학 스터디' })).room;
+  await api(B, 'POST', `/api/rooms/${room.code}/join`);
+  const sb = await stream(B);
+  const ea = await api(A, 'POST', `/api/rooms/${room.code}/enter`, { clientId: sa.clientId });
+  s1 = ea.sessionId;
+  await api(B, 'POST', `/api/rooms/${room.code}/enter`, { clientId: sb.clientId });
+  await api(A, 'POST', `/api/rooms/${room.code}/event`, { clientId: sa.clientId, type: 'nav', data: { itemId: probChoice.id } });
+  const nav = await sb.wait('room-event');
+  assert.ok(nav);
+  await api(A, 'POST', `/api/rooms/${room.code}/event`, { clientId: sa.clientId, type: 'stroke', data: { itemId: probChoice.id, stroke: { id: 'k1', c: '#f00', w: 3, p: [[10, 10, 0.5, 0], [20, 20, 0.5, 16]] } } });
+  await api(B, 'POST', `/api/rooms/${room.code}/event`, { clientId: sb.clientId, type: 'answer', data: { itemId: probChoice.id, answer: '2', correct: 1 } });
+  await api(B, 'POST', `/api/chats/${room.chatId}/messages`, { text: '2번 같아' });
+  const again = await api(B, 'POST', `/api/rooms/${room.code}/enter`, { clientId: sb.clientId });
+  assert.equal(again.boards[probChoice.id].length, 1);
+  await api(A, 'POST', `/api/rooms/${room.code}/exit`, { clientId: sa.clientId });
+  await api(B, 'POST', `/api/rooms/${room.code}/exit`, { clientId: sb.clientId });
+  const ss = await api(A, 'GET', `/api/rooms/${room.code}/sessions`);
+  assert.equal(ss.sessions[0].id, s1);
+  assert.ok(ss.sessions[0].endedAt);
+  const s = await api(B, 'GET', `/api/sessions/${s1}`);
+  const types = s.events.map((e) => e.type);
+  for (const t of ['join', 'nav', 'stroke', 'answer', 'chat', 'leave']) assert.ok(types.includes(t), `${t} 없음: ${types}`);
+  const tr = await api(A, 'GET', `/api/sessions/${s1}/transcript`);
+  assert.ok(tr.text.includes('2번 같아'));
+  await api(A, 'PUT', `/api/sessions/${s1}/summary`, { text: '정리' });
+  sb.close();
+});
+
+await step('학습토론·복사·내보내기', async () => {
+  await api(B, 'POST', `/api/workbooks/${wb.id}/comments`, { itemId: probChoice.id, text: '해저가 헷갈려요' });
+  const cs = await api(A, 'GET', `/api/workbooks/${wb.id}/comments?itemId=${probChoice.id}`);
+  assert.equal(cs.comments.length, 1);
+  const cp = await api(B, 'POST', `/api/workbooks/${wb.id}/copy`);
+  const full = (await api(B, 'GET', `/api/workbooks/${cp.workbook.id}`)).workbook;
+  assert.equal(full.units[0].items.find((i) => i.title === '부호로 나타내기').answer, '2');
+  const ex = await fetch(`${BASE}/api/workbooks/${wb.id}/export`, { headers: { authorization: `Bearer ${A}` } });
+  assert.equal((await ex.json()).format, 'pulgo-workbook/1');
+});
+
+await step('풀이 공유: 대화방으로 보내기 + 질문에 풀이로 답하기', async () => {
+  const strokes = [{ id: 'z1', c: '#000', w: 3, s: Date.now(), p: [[1, 1, 0.5, 0], [50, 50, 0.5, 100]] }, { id: 'z2', c: '#000', w: 3, s: Date.now(), e: Date.now(), p: [[1, 1, 0.5, 0], [2, 2, 0.5, 1]] }];
+  const sol = await api(A, 'POST', '/api/solutions', { itemId: probChoice.id, strokes, text: '해저는 음수' });
+  const m = await api(A, 'POST', `/api/chats/${chatId}/messages`, { text: '내 풀이', kind: 'solution', data: { code: sol.code } });
+  assert.equal(m.message.kind, 'solution');
+  const seen = await api(B, 'GET', `/api/solutions/${sol.code}`);
+  assert.equal(seen.solution.strokes.length, 1); // 지운 획은 빼고
+  assert.equal(seen.solution.item.title, '부호로 나타내기');
+  // B 는 볼 수 없는 문제집(AI 문제집이 아닌 새 비공개 문제집)의 문제를 A 가 B 에게 질문
+  const priv = await api(A, 'POST', '/api/workbooks', { title: '비공개', units: [{ title: 'u', items: [{ kind: 'problem', title: '비밀 문제', body: '2+3?', type: 'short', answer: '5' }] }] });
+  const pItem = priv.workbook.units[0].items[0];
+  const qq = await api(A, 'POST', '/api/questions', { itemId: pItem.id, text: '풀어 주세요', to: 'bob' });
+  const inbox = await api(B, 'GET', '/api/questions?box=inbox');
+  assert.equal(inbox.questions.find((x) => x.id === qq.question.id).item.body, '2+3?');
+  const bs = await api(B, 'POST', '/api/solutions', { questionId: qq.question.id, strokes });
+  sa.events.length = 0;
+  await api(B, 'POST', `/api/questions/${qq.question.id}/answer`, { text: '이렇게 풀어요', solution: bs.code });
+  const ev = await sa.wait('explanation');
+  assert.equal(ev.solution, bs.code);
+  await assert.rejects(api(A, 'POST', '/api/solutions', { questionId: 99999, strokes }));
+});
+
+sa?.close();
+srv.kill();
+await new Promise((r) => srv.once('exit', r));
+try { fs.rmSync(DATA, { recursive: true, force: true }); } catch { /* Windows 에서 파일이 잠시 잠겨 있을 수 있다 */ }
+console.log(failed ? '\n실패한 단계가 있습니다' : '\n모두 통과');
+process.exit(failed ? 1 : 0);

@@ -1,0 +1,25 @@
+# 의존성·빌드 결과물
+node_modules/
+dist/
+build/
+.gradle/
+*.apk
+*.aab
+
+# 로컬 설정·데이터·비밀
+local.properties
+.env
+.env.*
+server/data/
+*.keystore
+*.jks
+
+# 편집기
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+
+# PC 앱 설치 파일 아이콘은 소스
+!desktop/build/
