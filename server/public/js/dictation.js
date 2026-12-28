@@ -75,12 +75,13 @@ export function makePaper(d, cur = () => -1) {
 
 // 문장 불러 주기: "1번" → 문장 (repeat 번) → gap 초 기다림 → 다음 문장
 export class DictationPlayer {
-  constructor(d, { onState } = {}) {
+  constructor(d, { onState, onError } = {}) {
     this.d = d;
     this.cur = -1;
     this.playing = false;
     this.wait = 0; // 다음 문장까지 남은 초
     this.onState = onState || (() => {});
+    this.onError = onError || (() => {});
     this.token = 0;
     this.rate = Number(localStorage.getItem('pulgo.dictRate') || 0.85);
   }
@@ -89,7 +90,8 @@ export class DictationPlayer {
 
   async _say(text, t) {
     if (t !== this.token) return;
-    try { await speak(text, { lang: this.d.lang, rate: this.rate }); } catch { /* 읽기 실패는 넘어간다 */ }
+    // 읽어 주기를 못 하면(기기에 그 언어 음성이 없는 등) 멈추고 알린다
+    try { await speak(text, { lang: this.d.lang, rate: this.rate }); } catch (e) { if (t === this.token) { this.stop(); this.onError(e); } }
   }
   _sleep(ms, t) {
     return new Promise((r) => { const id = setTimeout(r, ms); this._skip = () => { clearTimeout(id); r(); }; }).then(() => t === this.token);

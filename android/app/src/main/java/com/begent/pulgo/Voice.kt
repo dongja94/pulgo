@@ -19,6 +19,8 @@ class Voice(private val act: MainActivity) {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private val queue = mutableListOf<() -> Unit>() // TTS 준비 전에 온 요청
+    private var engine: String? = null // null = 기기 기본 엔진
+    private val triedFor = mutableMapOf<String, MutableSet<String>>() // 언어별로 이미 써 본 엔진
 
     private var rec: SpeechRecognizer? = null
     private var recId: String? = null
@@ -32,9 +34,12 @@ class Voice(private val act: MainActivity) {
         if (ttsReady) { then(); return }
         queue += then
         if (tts != null) return
-        tts = TextToSpeech(act) { status ->
+        var created: TextToSpeech? = null
+        val listener = TextToSpeech.OnInitListener { status ->
+            val t = created ?: return@OnInitListener
+            if (t !== tts) return@OnInitListener // 엔진을 바꾸느라 버린 인스턴스
             ttsReady = status == TextToSpeech.SUCCESS
-            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String) {}
                 override fun onDone(utteranceId: String) = emit("tts-done", utteranceId)
                 @Deprecated("old api")
@@ -44,21 +49,47 @@ class Voice(private val act: MainActivity) {
             val pending = queue.toList()
             queue.clear()
             pending.forEach { it() }
+            // 시작하지 못했으면 다음 요청 때 다시 만들어 본다
+            if (!ttsReady && tts === t) { t.shutdown(); tts = null }
         }
+        created = if (engine != null) TextToSpeech(act, listener, engine) else TextToSpeech(act, listener)
+        tts = created
     }
 
     fun speak(text: String, lang: String, rate: Double, pitch: Double, id: String) {
-        act.runOnUiThread {
-            ensureTts {
-                val t = tts
-                if (!ttsReady || t == null) { emit("tts-done", id); return@ensureTts }
-                val loc = Locale.forLanguageTag(lang)
-                if (t.isLanguageAvailable(loc) >= TextToSpeech.LANG_AVAILABLE) t.language = loc
-                t.setSpeechRate(rate.toFloat().coerceIn(0.4f, 2f))
-                t.setPitch(pitch.toFloat().coerceIn(0.5f, 2f))
-                t.speak(text, TextToSpeech.QUEUE_ADD, Bundle(), id)
+        act.runOnUiThread { ensureTts { speakNow(text, lang, rate, pitch, id) } }
+    }
+
+    private fun speakNow(text: String, lang: String, rate: Double, pitch: Double, id: String) {
+        val t = tts
+        if (!ttsReady || t == null) { emit("tts-error", id, "이 기기의 읽어 주기(TTS)를 시작할 수 없어요. 설정 > 글자 읽어주기를 확인해 주세요."); return }
+        val loc = Locale.forLanguageTag(lang)
+        if (t.isLanguageAvailable(loc) < TextToSpeech.LANG_AVAILABLE) {
+            // 지금 엔진(예: 삼성 TTS)에 이 언어 음성이 없으면 기기에 있는 다른 엔진(예: Google TTS)으로 바꿔 본다
+            val tried = triedFor.getOrPut(lang) { mutableSetOf() }
+            tried += (engine ?: t.defaultEngine ?: "")
+            val next = runCatching { t.engines.map { it.name } }.getOrDefault(emptyList()).firstOrNull { it !in tried }
+            if (next != null) {
+                tried += next
+                switchEngine(next) { speakNow(text, lang, rate, pitch, id) }
+                return
             }
+            val name = loc.getDisplayLanguage(Locale.KOREAN)
+            emit("tts-error", id, "이 기기에 $name 읽어 주기 음성이 없어요. 설정 > 일반 > 글자 읽어주기(TTS)에서 $name 음성 데이터를 받거나 Google 음성 엔진을 골라 주세요.")
+            return
         }
+        t.language = loc
+        t.setSpeechRate(rate.toFloat().coerceIn(0.4f, 2f))
+        t.setPitch(pitch.toFloat().coerceIn(0.5f, 2f))
+        t.speak(text, TextToSpeech.QUEUE_ADD, Bundle(), id)
+    }
+
+    private fun switchEngine(name: String, then: () -> Unit) {
+        tts?.shutdown()
+        tts = null
+        ttsReady = false
+        engine = name
+        ensureTts(then)
     }
 
     fun stopSpeak() {

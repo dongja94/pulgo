@@ -344,7 +344,7 @@ export async function viewStudy(el, { wbId, itemId }) {
       const nextBtn2 = h('button', { class: 'btn', text: '⏭ 다 썼어요 · 다음', onclick: () => { if (player.wait > 0) player.skipWait(); else if (player.cur < player.n - 1) player.play(player.cur + 1); } });
       const speed = h('select', { onchange: (e) => player.setRate(Number(e.target.value)) },
         [['0.7', '🐢 천천히'], ['0.85', '보통'], ['1', '🐇 빠르게']].map(([v, l]) => h('option', { value: v, text: l })));
-      player = new DictationPlayer(D, { onState: draw });
+      player = new DictationPlayer(D, { onState: draw, onError: (e) => toast(e.message || '읽어 주기를 할 수 없어요', { kind: 'error', ms: 9000 }) });
       speed.value = String(player.rate);
       function draw() {
         const p = player;
