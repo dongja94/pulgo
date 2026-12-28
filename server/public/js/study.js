@@ -3,7 +3,7 @@ import { get, put, post, del, bus, session } from './api.js';
 import { h, clear, toast, modal, fmtTime, debounce, deviceName } from './util.js';
 import { md, mdEl, mdInline } from './md.js';
 import { InkCanvas, inkToolbar } from './ink.js';
-import { aiConf, sendToClaude, connectorPrompt, explainWithApi, makeProblemsWithApi, problemText } from './ai.js';
+import { aiConf, aiName, aiCan, aiCanMake, sendToClaude, connectorPrompt, explainWithApi, makeProblemsWithApi, problemText } from './ai.js';
 import { state, go, loadFriends, userPicker, subjectGroup } from './app.js';
 import { attachLookup, toggleTranslation, readAloud, stopReading, closePopup } from './lookup.js';
 import { speak, stopSpeaking, playScript, parseScript, canListen, listen, stopListening, listenUnavailableReason } from './speech.js';
@@ -461,7 +461,7 @@ export async function viewStudy(el, { wbId, itemId }) {
   async function renderAi() {
     askInput = h('textarea', { rows: 3, placeholder: '무엇이 궁금한지 써 보세요 (예: 둘째 줄이 왜 이렇게 되는지 모르겠어요)' });
     target = h('select', { class: 'target' },
-      h('option', { value: 'claude', text: '🤖 Claude (내 Claude 앱·웹, 커넥터)' }),
+      h('option', { value: 'claude', text: `🤖 ${aiName()} (내 ${aiName()} 앱·웹)` }),
       aiConf.hasKey ? h('option', { value: 'api', text: '⚡ Claude API (내 키로 바로 답)', selected: true }) : null);
     const friends = await loadFriends();
     const people = friends.sort((a, b) => (b.role === 'teacher') - (a.role === 'teacher'));
@@ -474,7 +474,7 @@ export async function viewStudy(el, { wbId, itemId }) {
         askInput,
         h('div', { class: 'row' }, target, h('label', { class: 'tool-check' }, withNote, '노트 함께')),
         h('button', { class: 'btn primary', text: '질문하기', onclick: () => doAsk(askInput.value, target.value, withNote.checked) }),
-        h('p', { class: 'muted small', text: aiConf.hasKey ? '' : 'Claude 에 풀고 커넥터를 연결해 두면, Claude 가 이 문제와 노트를 보고 설명을 이 화면으로 보내 줍니다. (설정 → Claude 연결)' })),
+        h('p', { class: 'muted small', text: aiConf.hasKey ? '' : `${aiName()} 에 풀고를 연결해 두면, ${aiName()} 가 이 문제와 노트를 보고 설명을 이 화면으로 보내 줍니다. (설정 → AI 연결)` })),
       h('h3', { text: '설명' }), explList);
     loadExpl();
   }
@@ -488,7 +488,7 @@ export async function viewStudy(el, { wbId, itemId }) {
   }
 
   function explCard(e, fresh) {
-    const who = e.source === 'claude' ? '🤖 Claude (커넥터)' : e.source === 'api' ? `⚡ ${e.author || 'Claude'}` : `👩‍🏫 ${e.author}`;
+    const who = e.source === 'claude' ? `🤖 ${e.author || 'Claude'} (커넥터)` : e.source === 'api' ? `⚡ ${e.author || 'Claude'}` : `👩‍🏫 ${e.author}`;
     return h('div', { class: `expl-card ${fresh ? 'fresh' : ''}` },
       h('div', { class: 'expl-meta' }, h('strong', { text: who }), h('span', { class: 'muted small', text: fmtTime(e.createdAt) }),
         h('button', { class: 'icon-btn small', title: '지우기', text: '🗑', onclick: async (ev) => { await del(`/api/explanations/${e.id}`); ev.target.closest('.expl-card').remove(); } })),
@@ -527,11 +527,13 @@ export async function viewStudy(el, { wbId, itemId }) {
       if (to.startsWith('u:')) {
         toast('질문을 보냈습니다. 답이 오면 이 화면에 나타납니다');
       } else {
-        const msg = sendToClaude(connectorPrompt.question(r.question.id, text));
+        const msg = sendToClaude(connectorPrompt.question(r.question.id, text, item));
         toast(msg, { ms: 6000 });
         waiting?.remove();
-        waiting = h('div', { class: 'expl-card waiting' }, h('strong', { text: '⏳ Claude 의 설명을 기다리는 중…' }),
-          h('p', { class: 'muted small', text: 'Claude 대화창에서 보내기를 누르세요. Claude 가 풀고 커넥터로 이 문제를 읽고 설명을 이 화면으로 보냅니다.' }));
+        const back = aiCan('connector') && aiCan('write'); // 설명이 이 화면으로 오는지
+        waiting = h('div', { class: 'expl-card waiting' }, h('strong', { text: back ? `⏳ ${aiName()} 의 설명을 기다리는 중…` : `💬 ${aiName()} 대화창에서 설명을 보세요` }),
+          h('p', { class: 'muted small', text: back ? `${aiName()} 대화창에서 보내기를 누르세요. ${aiName()} 가 풀고 커넥터로 이 문제를 읽고 설명을 이 화면으로 보냅니다.`
+            : `${aiName()} 는 설명을 풀고로 보내 줄 수 없어서, 설명은 ${aiName()} 대화창에 나옵니다.` }));
         explList.prepend(waiting);
       }
       askInput.value = '';
@@ -600,7 +602,8 @@ export async function viewStudy(el, { wbId, itemId }) {
     const extra = h('input', { placeholder: '예: 조금 더 어렵게, 서술형으로' });
     const how = h('select', {},
       aiConf.hasKey ? h('option', { value: 'api', text: '⚡ 내 API 키로 바로 만들기' }) : null,
-      h('option', { value: 'claude', text: '🤖 Claude 앱·웹에 부탁하기 (커넥터)' }));
+      aiCanMake() ? h('option', { value: 'claude', text: `🤖 ${aiName()} 앱·웹에 부탁하기 (커넥터)` }) : null);
+    if (!how.options.length) { toast(`${aiName()} 는 문제를 풀고에 넣을 수 없어요. 설정에서 API 키를 넣거나 AI 연결을 Claude 로 고르세요`, { kind: 'error', ms: 6000 }); return; }
     modal('✨ 비슷한 문제 만들기', h('div', {},
       h('p', { class: 'muted', text: `"${item.title}" 와 비슷한 문제를 만들어 이 단원의 추가문제로 넣습니다. 다른 사람의 문제집이면 나에게만 보입니다.` }),
       h('label', { class: 'field' }, '개수', n), h('label', { class: 'field' }, '요청 (선택)', extra), h('label', { class: 'field' }, '방법', how)), [

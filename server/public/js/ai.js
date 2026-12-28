@@ -1,43 +1,102 @@
-// AI: (1) 커넥터 방식 — 내 Claude 앱/웹으로 짧은 질문을 넘기면 Claude 가 풀고 MCP 로 문제·노트를 읽고 설명을 앱으로 보낸다 (API 요금 없음)
+// AI: (1) 커넥터 방식 — 고른 AI(Claude·ChatGPT·Gemini) 앱/웹으로 짧은 질문을 넘기면 AI 가 풀고 MCP 로 문제·노트를 읽고 설명을 앱으로 보낸다 (API 요금 없음)
 //     (2) API 키 방식 — 설정에 내 Anthropic API 키를 넣으면 앱이 직접 Claude API 를 부른다 (키는 이 기기에만 저장)
 import { native, copyText, openExternal } from './util.js';
 
 const KEY = 'pulgo.apiKey';
 const MODEL = 'pulgo.model';
+const PROVIDER = 'pulgo.ai';
+// API 키 방식에서 쓰는 Claude 모델. 가격은 토큰 100만 개당 입력/출력 (Anthropic 가격표, 2026년 12월)
 export const MODELS = [
-  ['claude-opus-5-6', 'Claude Opus 5.6 (가장 똑똑함)'],
-  ['claude-sonnet-5-6', 'Claude Sonnet 5.6 (빠르고 저렴)'],
-  ['claude-haiku-5-5', 'Claude Haiku 5.5 (가장 저렴)'],
+  ['claude-sonnet-5-6', 'Claude Sonnet 5.6 — 추천, 빠르고 똑똑함', '$2 / $10'],
+  ['claude-haiku-5-5', 'Claude Haiku 5.5 — 가장 저렴', '$0.10 / $0.50'],
+  ['claude-opus-5-6', 'Claude Opus 5.6 — 가장 똑똑함, 비쌈', '$4 / $20'],
 ];
+// 질문 하나(설명 1번)의 대략적인 비용
+export const MODEL_COST = { 'claude-sonnet-5-6': '약 20~30원', 'claude-haiku-5-5': '약 1~2원', 'claude-opus-5-6': '약 40~60원' };
+
+// ---------- 커넥터 방식에서 쓸 AI ----------
+// caps: connector — 풀고 MCP 로 문제·노트를 읽을 수 있음 / write — 설명 보내기·문제 넣기(쓰기 도구)를 쓸 수 있음 / prefill — 주소로 질문을 채워 열 수 있음
+// verified: 실제로 확인했는지. 확인 전인 기능은 일단 되는 것으로 보고 시도한다
+export const AIS = {
+  claude: {
+    name: 'Claude', icon: '🟠', pkg: 'com.anthropic.claude',
+    open: (t) => `https://claude.ai/new${t && t.length <= 6000 ? `?q=${encodeURIComponent(t)}` : ''}`,
+    caps: { connector: true, write: true, prefill: true }, verified: true,
+    summary: '풀고 커넥터로 문제와 손글씨 노트를 직접 보고, 설명을 이 앱으로 보내 주고, 비슷한 문제·문제집도 만들어 넣어 줍니다.',
+    limits: ['무료 요금제도 커스텀 커넥터를 1개까지 쓸 수 있습니다.'],
+    steps: ['PC 브라우저에서 claude.ai → 맞춤 설정 → 커넥터 를 엽니다.', '"커스텀 커넥터 추가" 에서 이름은 풀고, 주소는 아래 주소를 넣습니다.', '연결을 누르면 풀고 로그인 화면이 나옵니다. 허용하면 끝! 휴대폰·태블릿 Claude 앱에서도 바로 쓸 수 있습니다.'],
+    setupUrl: 'https://claude.ai/customize/connectors',
+  },
+  chatgpt: {
+    name: 'ChatGPT', icon: '🟢', pkg: 'com.openai.chatgpt',
+    open: (t) => `https://chatgpt.com/${t && t.length <= 6000 ? `?q=${encodeURIComponent(t)}` : ''}`,
+    caps: { connector: true, write: true, prefill: true }, verified: false,
+    summary: 'ChatGPT 에 풀고를 MCP 서버(앱)로 연결하면 Claude 처럼 문제와 노트를 읽고 설명을 보내 줄 수 있습니다.',
+    limits: ['설명 보내기·문제 넣기 같은 "쓰기" 는 Business·Enterprise·Edu 요금제에서만 된다는 보고가 있습니다 (Plus·Pro 는 읽기만 될 수 있음).', '연결은 PC 웹(chatgpt.com)에서 합니다.', '아직 풀고에서 확인하지 않았습니다.'],
+    steps: ['PC 브라우저에서 chatgpt.com → 설정 → 앱(또는 커넥터·Plugins) 을 엽니다. 메뉴에 없으면 "고급 → 개발자 모드" 를 켭니다.', '"사용자 지정 MCP 서버/앱 만들기" 에서 이름은 풀고, 주소는 아래 주소, 인증은 OAuth 를 고릅니다.', '풀고 로그인 화면이 나오면 허용합니다.'],
+    setupUrl: 'https://chatgpt.com/#settings',
+  },
+  gemini: {
+    name: 'Gemini', icon: '🔵', pkg: 'com.google.android.apps.bard',
+    open: () => 'https://gemini.google.com/app',
+    caps: { connector: true, write: true, prefill: false }, verified: false,
+    summary: 'Gemini 에 풀고를 커스텀 앱(MCP)으로 연결하면 문제와 노트를 읽고 설명을 보내 줄 수 있습니다.',
+    limits: ['커스텀 앱 연결은 지금 미국·18세 이상 개인 계정에서만 된다는 보고가 있습니다.', '주소로 질문을 채워 열 수 없어서, 질문은 복사해 두고 Gemini 를 엽니다. 입력창에 붙여넣으세요.', '아직 풀고에서 확인하지 않았습니다.'],
+    steps: ['PC 브라우저에서 gemini.google.com → 설정 → 연결된 앱(Connected Apps) 을 엽니다.', '"커스텀 앱 추가(Add a custom app)" 에 아래 주소를 넣습니다.', '풀고 로그인 화면이 나오면 허용합니다.'],
+    setupUrl: 'https://gemini.google.com/app',
+  },
+};
+
 export const aiConf = {
   get key() { return localStorage.getItem(KEY) || ''; },
   set key(v) { if (v) localStorage.setItem(KEY, v.trim()); else localStorage.removeItem(KEY); },
-  get model() { return localStorage.getItem(MODEL) || MODELS[0][0]; },
+  get model() { const m = localStorage.getItem(MODEL); return MODELS.some(([id]) => id === m) ? m : MODELS[0][0]; },
   set model(v) { localStorage.setItem(MODEL, v); },
   get hasKey() { return !!this.key; },
+  get provider() { const p = localStorage.getItem(PROVIDER); return AIS[p] ? p : 'claude'; },
+  set provider(v) { localStorage.setItem(PROVIDER, v); },
+  get ai() { return AIS[this.provider]; },
 };
+export const aiName = () => aiConf.ai.name;
+export const aiCan = (cap) => aiConf.ai.caps[cap] !== false;
 
-// ---------- (1) 커넥터 방식 ----------
-const URL_MAX = 6000;
-export function sendToClaude(prompt) {
+// ---------- (1) 커넥터 방식: 고른 AI 앱·웹으로 질문을 넘긴다 ----------
+export function sendToAi(prompt) {
+  const ai = aiConf.ai;
   copyText(prompt);
-  if (native?.askClaude) {
-    native.askClaude(prompt); // 안드로이드: Claude 앱으로 공유 (없으면 웹)
+  if (native?.askAi) {
+    native.askAi(aiConf.provider, prompt); // 안드로이드: 그 AI 앱으로 공유 (없으면 웹)
+    return `${ai.name} 앱으로 보냈습니다. 안 보이면 입력창에 붙여넣으세요 (복사해 두었습니다)`;
+  }
+  if (aiConf.provider === 'claude' && native?.askClaude) {
+    native.askClaude(prompt);
     return 'Claude 앱으로 보냈습니다. 안 보이면 입력창에 붙여넣으세요 (복사해 두었습니다)';
   }
-  const short = prompt.length <= URL_MAX;
-  openExternal(`https://claude.ai/new${short ? `?q=${encodeURIComponent(prompt)}` : ''}`);
-  return short ? 'Claude 를 열었습니다. 보내기를 누르세요' : '글이 길어 복사해 두었습니다. Claude 입력창에 붙여넣으세요';
+  const fits = ai.caps.prefill && prompt.length <= 6000;
+  openExternal(ai.open(fits ? prompt : ''));
+  return fits ? `${ai.name} 를 열었습니다. 보내기를 누르세요` : `질문을 복사해 두었습니다. ${ai.name} 입력창에 붙여넣고 보내세요`;
 }
+export const sendToClaude = sendToAi; // 예전 이름
 
+// 커넥터로 읽기만 되는 AI 는 설명을 앱으로 보내지 못하므로 대화창에서 답하게 한다.
+// 커넥터가 안 되는 AI 는 문제 글을 질문에 직접 넣는다.
+const reply = (qid) => (aiCan('write') ? ` 설명은 send_explanation(question_id=${qid}) 으로 풀고 앱에도 보내 줘.` : ' 설명은 이 대화창에 써 줘.');
 export const connectorPrompt = {
-  question: (qid, text) => `[풀고] ${text}\n\n풀고 커넥터의 get_current_study 로 내가 지금 보고 있는 문제(또는 개념)와 내 풀이 노트를 확인하고 설명해 줘. 정답을 바로 말하기보다 단계별로 이끌어 줘. 설명은 send_explanation(question_id=${qid}) 으로 풀고 앱에도 보내 줘.`,
+  question: (qid, text, item) => (aiCan('connector')
+    ? `[풀고] ${text}\n\n풀고 커넥터의 get_current_study 로 내가 지금 보고 있는 문제(또는 개념)와 내 풀이 노트를 확인하고 설명해 줘. 정답을 바로 말하기보다 단계별로 이끌어 줘.${reply(qid)}`
+    : `[풀고] 아래 문제에 대해 질문이 있어. 정답을 바로 말하기보다 단계별로 이끌어 줘. 수식은 $...$ 로 써 줘.\n\n${item ? problemText(item) : ''}\n\n[내 질문]\n${text}`),
   similar: (itemId, n, extra) => `[풀고] 문제 ${itemId} 와 비슷한 문제 ${n}개를 만들어 줘${extra ? ` (${extra})` : ''}. 풀고 커넥터의 get_items 로 원래 문제를 보고, add_similar_problems(item_id=${itemId}) 로 앱에 넣어 줘. 정답과 해설도 꼭 넣어 줘.`,
   unitProblems: (unitId, n, extra) => `[풀고] 단원 ${unitId} 에 맞는 문제 ${n}개를 만들어 줘${extra ? ` (${extra})` : ''}. 풀고 커넥터의 get_items(unit_id=${unitId}) 로 단원 내용을 보고, add_items(unit_id=${unitId}) 로 넣어 줘. 정답과 해설, 힌트도 넣어 줘.`,
   newWorkbook: (topic) => `[풀고] "${topic}" 문제집을 만들어 줘. 단원마다 개념 설명 → 관련 문제 → 단원 끝 종합테스트(section "test") 순서로 구성하고, 문제마다 정답·해설·힌트를 넣어서 풀고 커넥터의 create_workbook 으로 올려 줘. 수식은 $...$ 로 써 줘.`,
-  session: (sid) => `[풀고] 그룹스터디 세션 ${sid} 를 정리해 줘. 풀고 커넥터의 get_study_session(session_id=${sid}) 으로 기록을 읽고, 함께 푼 문제·배운 개념·헷갈렸던 점·다음에 할 일을 마크다운으로 정리해서 save_session_summary 로 저장해 줘.`,
-  review: (wbId) => `[풀고] 문제집 ${wbId} 에서 내가 틀린 문제들을 보고(get_attempts) 약한 개념을 설명해 주고, 복습용 비슷한 문제를 add_similar_problems 로 몇 개 넣어 줘.`,
+  session: (sid) => (aiCan('write')
+    ? `[풀고] 그룹스터디 세션 ${sid} 를 정리해 줘. 풀고 커넥터의 get_study_session(session_id=${sid}) 으로 기록을 읽고, 함께 푼 문제·배운 개념·헷갈렸던 점·다음에 할 일을 마크다운으로 정리해서 save_session_summary 로 저장해 줘.`
+    : `[풀고] 그룹스터디 세션 ${sid} 를 정리해 줘. 풀고 커넥터의 get_study_session(session_id=${sid}) 으로 기록을 읽고, 함께 푼 문제·배운 개념·헷갈렸던 점·다음에 할 일을 마크다운으로 정리해 줘.`),
+  review: (wbId) => (aiCan('write')
+    ? `[풀고] 문제집 ${wbId} 에서 내가 틀린 문제들을 보고(get_attempts) 약한 개념을 설명해 주고, 복습용 비슷한 문제를 add_similar_problems 로 몇 개 넣어 줘.`
+    : `[풀고] 문제집 ${wbId} 에서 내가 틀린 문제들을 보고(get_attempts) 약한 개념을 설명해 주고, 복습용 비슷한 문제를 몇 개 내 줘.`),
 };
+// 문제를 앱에 넣어야 하는 부탁(비슷한 문제·단원 문제·문제집 만들기)은 쓰기가 되는 AI 만
+export const aiCanMake = () => aiCan('connector') && aiCan('write');
 
 // ---------- (2) API 키 방식 ----------
 const API = 'https://api.anthropic.com/v1/messages';

@@ -11,8 +11,8 @@ android {
         applicationId = "com.begent.pulgo"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.0.3"
+        versionCode = 5
+        versionName = "1.0.4"
         // 서버 주소 (다른 서버로 빌드하려면 -PpulgoUrl=https://... )
         val url = (project.findProperty("pulgoUrl") as String?) ?: "https://pulgo.begentgroup.com"
         buildConfigField("String", "SERVER_URL", "\"$url\"")

@@ -2,7 +2,7 @@
 import { api, get, post, patch, del } from './api.js';
 import { h, clear, toast, modal, ask, confirmBox, debounce } from './util.js';
 import { md, mdEl } from './md.js';
-import { aiConf, sendToClaude, connectorPrompt, makeProblemsWithApi } from './ai.js';
+import { aiConf, aiName, aiCanMake, sendToClaude, connectorPrompt, makeProblemsWithApi } from './ai.js';
 import { go } from './app.js';
 import { itemIcon } from './study.js';
 
@@ -210,9 +210,10 @@ export async function viewEditor(el, { id }) {
     const n = h('select', {}, [3, 5, 8].map((v) => h('option', { value: v, text: `${v}개`, selected: v === 5 })));
     const sec = h('select', {}, h('option', { value: 'main', text: '본문 문제' }), h('option', { value: 'test', text: '🏁 종합테스트' }));
     const req = h('textarea', { rows: 3, placeholder: '예: 개념마다 1~2문제, 객관식 위주, 마지막은 서술형' });
-    const how = h('select', {}, aiConf.hasKey ? h('option', { value: 'api', text: '⚡ 내 API 키로 바로 만들기' }) : null, h('option', { value: 'claude', text: '🤖 Claude 앱·웹에 부탁 (커넥터)' }));
+    const how = h('select', {}, aiConf.hasKey ? h('option', { value: 'api', text: '⚡ 내 API 키로 바로 만들기' }) : null, aiCanMake() ? h('option', { value: 'claude', text: `🤖 ${aiName()} 앱·웹에 부탁 (커넥터)` }) : null);
+    if (!how.options.length) { toast(`${aiName()} 는 문제를 풀고에 넣을 수 없어요. 설정에서 API 키를 넣거나 AI 연결을 Claude 로 고르세요`, { kind: 'error', ms: 6000 }); return; }
     modal(`🤖 "${u.title}" 문제 만들기`, h('div', {},
-      h('p', { class: 'muted', text: '이 단원의 개념 설명과 문제를 참고해서 새 문제를 만듭니다. 교재를 참고하려면 Claude 앱에 교재 사진을 함께 올리고 "Claude 에게 부탁" 을 쓰세요.' }),
+      h('p', { class: 'muted', text: '이 단원의 개념 설명과 문제를 참고해서 새 문제를 만듭니다. 교재를 참고하려면 AI 앱에 교재 사진을 함께 올리고 "앱·웹에 부탁" 을 쓰세요.' }),
       h('div', { class: 'row' }, h('label', { class: 'field' }, '개수', n), h('label', { class: 'field' }, '넣을 곳', sec), h('label', { class: 'field grow' }, '방법', how)),
       h('label', { class: 'field' }, '요청', req)), [
       { label: '취소' },

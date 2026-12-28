@@ -30,6 +30,28 @@ class NativeBridge(private val act: MainActivity) {
         }
     }
 
+    /** 고른 AI 앱(claude | chatgpt | gemini)으로 질문 글을 보낸다. 앱이 없으면 웹으로 */
+    @JavascriptInterface
+    fun askAi(provider: String, text: String) {
+        val pkg = when (provider) { "chatgpt" -> "com.openai.chatgpt"; "gemini" -> "com.google.android.apps.bard"; else -> "com.anthropic.claude" }
+        val short = text.length <= 6000
+        val web = when (provider) {
+            "chatgpt" -> "https://chatgpt.com/" + if (short) "?q=" + Uri.encode(text) else ""
+            "gemini" -> "https://gemini.google.com/app"
+            else -> "https://claude.ai/new" + if (short) "?q=" + Uri.encode(text) else ""
+        }
+        act.runOnUiThread {
+            val cm = act.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("풀고 질문", text))
+            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+            try {
+                act.startActivity(Intent(send).setPackage(pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (_: ActivityNotFoundException) {
+                act.openExternal(web)
+            }
+        }
+    }
+
     @JavascriptInterface
     fun openUrl(url: String) {
         if (url.startsWith("https://") || url.startsWith("http://")) act.runOnUiThread { act.openExternal(url) }

@@ -175,7 +175,7 @@ export function mcpRoutes({ oauth }) {
         }
         if (itemId) guard(() => readableItem(auth, itemId));
         else itemId = currentOf(auth)?.it?.id ?? null;
-        const e = guard(() => addExplanation(auth.user.id, { itemId, questionId: qid, question, text: a.text, source: 'claude', author: 'Claude' }));
+        const e = guard(() => addExplanation(auth.user.id, { itemId, questionId: qid, question, text: a.text, source: 'claude', author: auth.client || 'Claude' }));
         return `앱 화면으로 설명을 보냈습니다 (설명 번호 ${e.id}${itemId ? `, 항목 ${itemId}` : ''}).`;
       },
     },
@@ -412,7 +412,7 @@ export function mcpRoutes({ oauth }) {
       run(auth, a) {
         const s = roomq.session.get(int(a.session_id, -1));
         if (!s || !canSeeSession(auth, s)) err('세션이 없습니다.');
-        saveSummary(s.id, a.summary, 'Claude');
+        saveSummary(s.id, a.summary, auth.client || 'Claude');
         return `세션 ${s.id} 정리를 저장했습니다. 앱의 스터디방 → 기록에서 보입니다.`;
       },
     },

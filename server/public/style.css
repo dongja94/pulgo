@@ -388,3 +388,11 @@ body, .md { word-break: keep-all; }
 .speak-heard { min-height: 1.4em; }
 .btn.rec { background: var(--red); border-color: var(--red); animation: pulse 1.2s infinite; }
 @keyframes pulse { 50% { opacity: .75; } }
+
+/* 설정: AI 고르기 */
+.ai-pick { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0 12px; }
+.ai-opt { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 130px; padding: 10px 14px; border: 2px solid var(--line, #e5e7eb); border-radius: 12px; background: var(--card, #fff); cursor: pointer; font: inherit; color: inherit; }
+.ai-opt.on { border-color: var(--accent, #10b981); background: color-mix(in srgb, var(--accent, #10b981) 10%, transparent); }
+.ai-opt .small { opacity: .7; }
+.ai-limits { border-left: 4px solid #f59e0b; background: color-mix(in srgb, #f59e0b 8%, transparent); padding: 8px 12px; border-radius: 8px; margin: 8px 0; }
+.ai-limits ul { margin: 4px 0 6px; padding-left: 20px; }

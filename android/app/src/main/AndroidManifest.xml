@@ -13,8 +13,10 @@
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <queries>
-        <!-- Claude 앱으로 질문 보내기 -->
+        <!-- AI 앱(Claude·ChatGPT·Gemini)으로 질문 보내기 -->
         <package android:name="com.anthropic.claude" />
+        <package android:name="com.openai.chatgpt" />
+        <package android:name="com.google.android.apps.bard" />
         <intent>
             <action android:name="android.intent.action.SEND" />
             <data android:mimeType="text/plain" />

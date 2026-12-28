@@ -3,7 +3,7 @@ import { session, api, get, post, put, patch, del, bus, connectLive, disconnectL
 import { h, $, clear, toast, modal, ask, confirmBox, fmtTime, copyText, ring, native, platform, deviceName, openExternal, debounce } from './util.js';
 import { mdEl } from './md.js';
 import { call } from './rtc.js';
-import { aiConf, MODELS, sendToClaude, connectorPrompt } from './ai.js';
+import { aiConf, MODELS, MODEL_COST, AIS, aiName, aiCanMake, sendToClaude, connectorPrompt } from './ai.js';
 
 export const state = { me: null, friends: null, studying: null };
 export const go = (hash) => { if (location.hash === hash) route(); else location.hash = hash; };
@@ -169,7 +169,7 @@ async function viewHome(el) {
     clear(grid);
     if (!list.length) {
       grid.append(h('div', { class: 'empty' }, filter.active ? h('p', { text: '찾는 문제집이 없어요.' })
-        : shelf === 'mine' ? h('p', { text: '아직 만든 문제집이 없어요. 새로 만들거나, 파일을 가져오거나, Claude 에게 만들어 달라고 해 보세요.' })
+        : shelf === 'mine' ? h('p', { text: '아직 만든 문제집이 없어요. 새로 만들거나, 파일을 가져오거나, AI 에게 만들어 달라고 해 보세요.' })
           : h('div', {}, h('p', { text: '아직 내 문제집이 비어 있어요. 문제집 스토어에서 마음에 드는 문제집을 받아 보세요.' }), h('a', { class: 'btn primary', href: '#/store', text: '🏪 문제집 스토어로' }))));
     }
     for (const x of list) grid.append(wbCard(x, { shelf: true }));
@@ -332,6 +332,7 @@ function wbCard(w, { store = false, shelf = false } = {}) {
       action));
 }
 const storeLabel = (v) => ({ private: '· 스토어에 안 올림', users: '· 📤 친구에게 공유 중', public: '· 📤 전체 공개 중' }[v] || '');
+const aiCanMakeFor = (ai) => ai.caps.connector !== false && ai.caps.write !== false;
 const visLabel = (v) => ({ private: '🔒', users: '👥 공유', public: '🌐 공개' }[v] || '');
 
 async function newWorkbook() {
@@ -355,9 +356,10 @@ function importWorkbook() {
 }
 
 async function aiWorkbook() {
+  if (!aiCanMake()) { toast(`${aiName()} 는 문제집을 풀고에 넣을 수 없어요. 설정 → AI 연결에서 Claude 를 고르세요`, { kind: 'error', ms: 6000 }); return; }
   const topic = await ask('🤖 AI 로 문제집 만들기', {
-    label: 'Claude 에게 부탁할 내용 (Claude 에 풀고 커넥터가 연결되어 있어야 합니다)', multiline: true,
-    placeholder: '예: 중2 일차함수, 단원 3개, 단원마다 문제 6개와 종합테스트 4문제\n예: (교재 사진을 Claude 에 함께 올리고) 이 교재 3단원을 참고해서', ok: 'Claude 로 보내기',
+    label: `${aiName()} 에게 부탁할 내용 (${aiName()} 에 풀고가 연결되어 있어야 합니다)`, multiline: true,
+    placeholder: `예: 중2 일차함수, 단원 3개, 단원마다 문제 6개와 종합테스트 4문제\n예: (교재 사진을 ${aiName()} 에 함께 올리고) 이 교재 3단원을 참고해서`, ok: `${aiName()} 로 보내기`,
   });
   if (!topic) return;
   toast(sendToClaude(connectorPrompt.newWorkbook(topic)), { ms: 7000 });
@@ -385,7 +387,7 @@ async function viewWorkbook(el, { id }) {
         wb.mine || wb.visibility === 'public' ? h('button', { class: 'btn', text: '👥 그룹스터디 만들기', onclick: () => createRoom(wb) }) : null,
         !wb.mine ? h('button', { class: `btn ${wb.inLibrary ? '' : 'primary'}`, text: wb.inLibrary ? '내 문제집에서 빼기' : '📥 받기 (내 문제집에 넣기)', onclick: async () => { if (await toggleLibrary(wb)) route(); } }) : null,
         !wb.mine ? h('button', { class: 'btn', text: '📄 복사해서 내 것으로', onclick: async () => { const r = await post(`/api/workbooks/${wb.id}/copy`); toast('복사했어요'); go(`#/w/${r.workbook.id}`); } }) : null,
-        h('button', { class: 'btn', text: '🤖 복습 문제 부탁', title: '틀린 문제를 보고 Claude 가 복습 문제를 넣어 줍니다', onclick: () => toast(sendToClaude(connectorPrompt.review(wb.id)), { ms: 6000 }) }),
+        h('button', { class: 'btn', text: '🤖 복습 문제 부탁', title: '틀린 문제를 보고 AI 가 약한 개념을 설명하고 복습 문제를 내 줍니다', onclick: () => toast(sendToClaude(connectorPrompt.review(wb.id)), { ms: 6000 }) }),
         h('a', { class: 'btn', href: `/api/workbooks/${wb.id}/export?token=${encodeURIComponent(session.token)}`, download: '', text: '⬇ 내보내기' }),
         wb.canEdit ? h('button', { class: 'btn danger', text: '🗑', title: '문제집 지우기', onclick: async () => {
           if (await confirmBox('문제집 지우기', `"${wb.title}" 를 지울까요? 풀이 기록도 함께 지워집니다.`, '지우기')) { await del(`/api/workbooks/${wb.id}`); go('#/'); }
@@ -547,7 +549,28 @@ async function viewSettings(el) {
   const mcpUrl = `${location.origin}/mcp`;
   const grants = h('div', { class: 'list' });
   const key = h('input', { type: 'password', value: aiConf.key, placeholder: 'sk-ant-...', autocomplete: 'off' });
-  const model = h('select', {}, MODELS.map(([v, l]) => h('option', { value: v, text: l, selected: aiConf.model === v })));
+  const model = h('select', {}, MODELS.map(([v, l, price]) => h('option', { value: v, text: `${l} (${price})`, selected: aiConf.model === v })));
+  const cost = h('p', { class: 'muted small' });
+  const drawCost = () => { cost.textContent = `가격은 토큰 100만 개당 입력 / 출력 (2026년 12월 Anthropic 가격표). 질문 하나에 대략 ${MODEL_COST[model.value] || ''} 듭니다 (설명 길이에 따라 달라요).`; };
+  model.onchange = drawCost; drawCost();
+  // AI 고르기 + 고른 AI 의 연결 방법·제약
+  const aiBox = h('div');
+  const drawAi = () => {
+    const cur = aiConf.provider;
+    const ai = AIS[cur];
+    clear(aiBox).append(
+      h('div', { class: 'ai-pick' }, Object.entries(AIS).map(([k, a]) => h('button', { class: `ai-opt ${k === cur ? 'on' : ''}`, onclick: () => { aiConf.provider = k; drawAi(); toast(`${a.name} 를 쓰도록 바꿨어요`); } },
+        h('strong', { text: `${a.icon} ${a.name}` }), h('span', { class: 'small', text: a.verified ? '✓ 확인됨' : '확인 전' })))),
+      h('p', { text: ai.summary }),
+      h('div', { class: 'ai-limits' }, h('strong', { text: '제약 사항' }), h('ul', {}, ai.limits.map((t) => h('li', { text: t }))),
+        h('p', { class: 'small' }, `질문 → 앱으로 설명 받기: ${ai.caps.connector && ai.caps.write ? '⭕' : ai.caps.connector ? '△ 대화창에서만' : '✕ (문제를 질문에 담아 보냄)'}`, ' · ',
+          `비슷한 문제·문제집 만들어 넣기: ${aiCanMakeFor(ai) ? '⭕' : '✕'}`, ' · ', `질문 채워서 열기: ${ai.caps.prefill ? '⭕' : '✕ (붙여넣기)'}`)),
+      h('h3', { text: `${ai.name} 에 풀고 연결하기` }),
+      h('ol', { class: 'steps' }, ai.steps.map((t) => h('li', { text: t }))),
+      h('div', { class: 'copy-row' }, h('code', { text: mcpUrl }), h('button', { class: 'btn small', text: '복사', onclick: () => { copyText(mcpUrl); toast('복사했어요'); } }),
+        h('a', { class: 'btn small', href: ai.setupUrl, target: '_blank', rel: 'noopener', text: `${ai.name} 열기` })));
+  };
+  drawAi();
   const tokens = h('div', { class: 'list' });
 
   el.append(h('div', { class: 'page-head' }, h('h1', { text: '⚙️ 설정' })),
@@ -563,20 +586,16 @@ async function viewSettings(el) {
       } }))),
 
     me.isAdmin ? h('section', { class: 'card' }, h('h2', { text: '👑 관리자' }),
-      h('a', { class: 'btn', href: '#/admin/users', text: '👥 가입한 회원 목록 보기' })) : null,
+      h('a', { class: 'btn', href: '#/admin/users', text: '👥 가입한 회원 목록 보기' })) : '',
 
-    h('section', { class: 'card', id: 'claude' }, h('h2', { text: '🤖 Claude 연결 (커넥터)' }),
-      h('p', { text: 'Claude 에 풀고를 커넥터로 한 번 연결해 두면, Claude 앱·웹·PC 에서 "이 문제 모르겠어" 라고만 해도 Claude 가 지금 푸는 문제와 손글씨 노트를 직접 보고 설명을 이 앱 화면으로 보내 줍니다. 비슷한 문제나 문제집도 만들어 넣어 줍니다. 각자 자기 Claude 계정(구독)으로 쓰므로 API 요금이 없습니다.' }),
-      h('ol', { class: 'steps' },
-        h('li', {}, 'PC 브라우저에서 ', h('a', { href: 'https://claude.ai/customize/connectors', target: '_blank', rel: 'noopener', text: 'claude.ai → 맞춤 설정 → 커넥터' }), ' 를 엽니다.'),
-        h('li', {}, '"커스텀 커넥터 추가" 에서 이름은 ', h('b', { text: '풀고' }), ', 주소는 아래 주소를 넣습니다.'),
-        h('li', {}, '연결을 누르면 풀고 로그인 화면이 나옵니다. 허용하면 끝! 휴대폰·태블릿 Claude 앱에서도 바로 쓸 수 있습니다.')),
-      h('div', { class: 'copy-row' }, h('code', { text: mcpUrl }), h('button', { class: 'btn small', text: '복사', onclick: () => { copyText(mcpUrl); toast('복사했어요'); } })),
-      h('h3', { text: '연결된 Claude' }), grants),
+    h('section', { class: 'card', id: 'claude' }, h('h2', { text: '🤖 AI 연결 (커넥터)' }),
+      h('p', { text: '쓰고 있는 AI 에 풀고를 한 번 연결해 두면, AI 앱·웹에서 "이 문제 모르겠어" 라고만 해도 AI 가 지금 푸는 문제와 손글씨 노트를 직접 보고 설명을 이 앱 화면으로 보내 줍니다. 각자 자기 AI 계정(구독)으로 쓰므로 API 요금이 없습니다. 쓸 AI 를 고르세요.' }),
+      aiBox,
+      h('h3', { text: '연결된 AI' }), grants),
 
     h('section', { class: 'card' }, h('h2', { text: '⚡ Claude API 키 (선택)' }),
       h('p', { class: 'muted', text: '내 Anthropic API 키를 넣으면 Claude 앱을 거치지 않고 이 앱에서 바로 설명을 받고 문제를 만듭니다. 키는 이 기기에만 저장되고 서버로 보내지 않습니다. 사용한 만큼 API 요금이 나옵니다.' }),
-      h('label', { class: 'field' }, 'API 키', key), h('label', { class: 'field' }, '모델', model),
+      h('label', { class: 'field' }, 'API 키', key), h('label', { class: 'field' }, '모델', model), cost,
       h('div', { class: 'row' },
         h('button', { class: 'btn primary', text: '저장', onclick: () => { aiConf.key = key.value; aiConf.model = model.value; toast(key.value ? 'API 키를 저장했어요' : 'API 키를 지웠어요'); } }),
         h('button', { class: 'btn', text: '지우기', onclick: () => { aiConf.key = ''; key.value = ''; toast('지웠어요'); } }),
@@ -604,7 +623,7 @@ async function viewSettings(el) {
   const loadGrants = async () => {
     const r = await get('/api/ai/grants');
     clear(grants);
-    if (!r.grants.length) grants.append(h('p', { class: 'muted small', text: '아직 연결된 Claude 가 없습니다.' }));
+    if (!r.grants.length) grants.append(h('p', { class: 'muted small', text: '아직 연결된 AI 가 없습니다.' }));
     for (const g of r.grants) grants.append(h('div', { class: 'list-row' }, h('span', { class: 'grow', text: `${g.name} · 마지막 사용 ${fmtTime(g.lastUsed || g.createdAt)}` }),
       h('button', { class: 'btn small', text: '연결 끊기', onclick: async () => { await del(`/api/ai/grants/${g.id}`); loadGrants(); } })));
   };
@@ -645,8 +664,8 @@ function globalEvents() {
   });
   bus.on('explanation', (e) => {
     if (state.studying?.itemId === e.itemId) return; // 풀이 화면이 직접 보여 준다
-    toast(e.source === 'person' ? `👩‍🏫 ${e.author} 님이 질문에 답했어요` : '🤖 Claude 의 설명이 도착했어요', { action: '보기', onAction: () => go('#/questions') });
-    native?.notify?.('풀고', e.source === 'person' ? `${e.author} 님이 답했어요` : 'Claude 의 설명이 도착했어요');
+    toast(e.source === 'person' ? `👩‍🏫 ${e.author} 님이 질문에 답했어요` : `🤖 ${e.author || 'AI'} 의 설명이 도착했어요`, { action: '보기', onAction: () => go('#/questions') });
+    native?.notify?.('풀고', e.source === 'person' ? `${e.author} 님이 답했어요` : `${e.author || 'AI'} 의 설명이 도착했어요`);
   });
   bus.on('question', (x) => {
     toast(`❓ ${x.from?.name} 님이 질문했어요: ${x.text}`, { action: '답하기', onAction: () => go('#/questions/inbox') });

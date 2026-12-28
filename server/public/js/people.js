@@ -255,7 +255,7 @@ export async function viewQuestions(el, { box = 'mine' } = {}) {
         box === 'inbox' ? itemSnapshotEl(x.item) : null,
         x.hasImage ? h('details', {}, h('summary', { text: '노트 그림' }), h('img', { class: 'q-img', src: `/api/questions/${x.id}/image?token=${encodeURIComponent(session.token)}` })) : null,
         x.answers.map((e) => h('div', { class: 'expl-card' },
-          h('div', { class: 'expl-meta' }, h('strong', { text: e.source === 'claude' ? '🤖 Claude' : e.source === 'api' ? `⚡ ${e.author}` : `👩‍🏫 ${e.author}` }), h('span', { class: 'muted small', text: fmtTime(e.createdAt) })),
+          h('div', { class: 'expl-meta' }, h('strong', { text: e.source === 'claude' ? `🤖 ${e.author || 'Claude'}` : e.source === 'api' ? `⚡ ${e.author}` : `👩‍🏫 ${e.author}` }), h('span', { class: 'muted small', text: fmtTime(e.createdAt) })),
           mdEl(e.text), e.solution ? h('button', { class: 'btn small', text: '✍️ 풀이 노트 보기', onclick: () => openSolution(e.solution) }) : null)));
       if (box === 'inbox') {
         const ta = h('textarea', { rows: 2, placeholder: '글로 답하기' });

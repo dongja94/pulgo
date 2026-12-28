@@ -46,7 +46,7 @@ const q = {
   purgeClients: db.prepare(`DELETE FROM oauth_clients WHERE created_at < ? AND NOT EXISTS (SELECT 1 FROM oauth_grants g WHERE g.client_id = oauth_clients.id)`),
   insertAccess: db.prepare("INSERT INTO tokens (hash, user_id, kind, name, created_at, expires_at, grant_id) VALUES (?, ?, 'oauth', ?, ?, ?, ?)"),
   dropAccessOf: db.prepare("DELETE FROM tokens WHERE grant_id = ? AND kind = 'oauth'"),
-  tokenRow: db.prepare(`SELECT t.id AS token_id, t.kind, t.expires_at, t.last_used, t.grant_id, u.id, u.username, u.name
+  tokenRow: db.prepare(`SELECT t.id AS token_id, t.kind, t.name AS token_name, t.expires_at, t.last_used, t.grant_id, u.id, u.username, u.name
     FROM tokens t JOIN users u ON u.id = t.user_id WHERE t.hash = ?`),
   touchToken: db.prepare('UPDATE tokens SET last_used = ? WHERE id = ?'),
   deleteToken: db.prepare('DELETE FROM tokens WHERE id = ?'),
@@ -67,6 +67,15 @@ function okRedirect(u) {
     if (x.protocol === 'https:') return true;
     return x.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(x.hostname);
   } catch { return false; }
+}
+
+// 연결한 AI 앱 이름 (동적 등록 때 앱이 보낸 client_name) → 화면에 보일 이름
+export function aiLabel(name) {
+  const n = String(name || '');
+  if (/claude|anthropic/i.test(n)) return 'Claude';
+  if (/chatgpt|openai/i.test(n)) return 'ChatGPT';
+  if (/gemini|google/i.test(n)) return 'Gemini';
+  return n.slice(0, 40) || 'AI';
 }
 
 export function oauthRoutes(ctx) {
@@ -296,7 +305,7 @@ ${who}${error ? `<p class="error">${esc(error)}</p>` : ''}
       if (row.grant_id) q.touchGrant.run(t, row.grant_id);
     }
     // 관리자라도 AI 에게는 일반 사용자 권한만 준다
-    return { user: { id: row.id, username: row.username, name: row.name || '', isAdmin: false }, kind: row.kind };
+    return { user: { id: row.id, username: row.username, name: row.name || '', isAdmin: false }, kind: row.kind, client: aiLabel(row.token_name) };
   }
 
   function unauthorized(req, res) {

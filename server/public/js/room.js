@@ -5,7 +5,7 @@ import { h, clear, toast, modal, ask, fmtTime, fmtDur, copyText, confirmBox } fr
 import { md, mdEl, mdInline } from './md.js';
 import { InkCanvas, inkToolbar } from './ink.js';
 import { call } from './rtc.js';
-import { aiConf, sendToClaude, connectorPrompt, summarizeWithApi } from './ai.js';
+import { aiConf, aiName, sendToClaude, connectorPrompt, summarizeWithApi } from './ai.js';
 import { state, go } from './app.js';
 import { flatten, itemIcon } from './study.js';
 import { msgEl } from './people.js';
@@ -404,7 +404,7 @@ export async function viewSession(el, { id }) {
       await put(`/api/sessions/${s.id}/summary`, { text: v });
       drawSummary(v, state.me.name);
     } });
-    const viaClaude = h('button', { class: 'btn small', text: '🤖 Claude 에게 정리 부탁', onclick: () => toast(sendToClaude(connectorPrompt.session(s.id)), { ms: 6000 }) });
+    const viaClaude = h('button', { class: 'btn small', text: `🤖 ${aiName()} 에게 정리 부탁`, onclick: () => toast(sendToClaude(connectorPrompt.session(s.id)), { ms: 6000 }) });
     const viaApi = aiConf.hasKey ? h('button', { class: 'btn small', text: '⚡ 바로 정리', onclick: async (e) => {
       e.target.disabled = true;
       e.target.textContent = '정리하는 중…';
