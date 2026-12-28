@@ -502,6 +502,38 @@ await step('받아쓰기·서술형: 제출 → AI 채점 (API·커넥터)', asy
   await assert.rejects(api(A, 'POST', `/api/attempts/${at4.attemptId}/grade`, { score: 1 }), { status: 400 });
 });
 
+await step('AI 커넥터 계정: 다른 계정의 커넥터로 대신 처리', async () => {
+  const mcp = async (name, args) => {
+    const res = await fetch(`${BASE}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${apiToken}` }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) });
+    return (await res.json()).result;
+  };
+  const tl = await (await fetch(`${BASE}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${apiToken}` }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) })).json();
+  assert.ok(tl.result.tools.find((t) => t.name === 'get_current_study').inputSchema.properties.user);
+  // 등록 전: bob 대신은 안 됨
+  const no = await mcp('create_workbook', { user: 'bob', title: '밥 문제집', units: [] });
+  assert.equal(no.isError, true);
+  assert.match(no.content[0].text, /등록하지 않았습니다/);
+  assert.match((await mcp('list_my_students', {})).content[0].text, /등록한 학생이 없습니다/);
+  // bob 이 alice 를 커넥터 계정으로 등록
+  await assert.rejects(api(B, 'PUT', '/api/me/connector', { username: 'nobody' }), { status: 404 });
+  const set = await api(B, 'PUT', '/api/me/connector', { username: 'alice' });
+  assert.equal(set.account.username, 'alice');
+  assert.equal((await api(B, 'GET', '/api/me')).user.connector.username, 'alice');
+  assert.match((await mcp('list_my_students', {})).content[0].text, /- bob/);
+  const made = await mcp('create_workbook', { user: 'bob', title: '밥 문제집', units: [{ title: '단원' }] });
+  assert.equal(made.isError, undefined);
+  const id = Number(/\[(\d+)\]/.exec(made.content[0].text)[1]);
+  assert.equal((await api(B, 'GET', `/api/workbooks/${id}`)).workbook.owner, 'bob');
+  // user 를 비우면 로그인한 계정(alice) 본인
+  assert.match((await mcp('list_workbooks', {})).content[0].text, /AI 문제집/);
+  // alice 쪽에서 bob 을 빼면 다시 안 됨
+  const mg = await api(A, 'GET', '/api/me/connector');
+  assert.deepEqual(mg.managed.map((u) => u.username), ['bob']);
+  await api(A, 'DELETE', `/api/me/connector/managed/${mg.managed[0].id}`);
+  assert.equal((await mcp('get_wrong_notes', { user: 'bob' })).isError, true);
+  assert.equal((await api(B, 'GET', '/api/me')).user.connector, null);
+});
+
 await step('Begent 계정(SSO) 로그인: 연결·새로 시작·웹훅', async () => {
   const conf = await api(null, 'GET', '/api/auth/config');
   assert.equal(conf.sso, true);

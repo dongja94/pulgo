@@ -435,3 +435,4 @@ body, .md { word-break: keep-all; }
 .grade-rows .note { color: #92400e; }
 .grade-feedback { margin-top: 6px; }
 .grade-rows .gmark { flex: none; }
+.ok-note { background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 10px; padding: 8px 12px; font-size: .92rem; }

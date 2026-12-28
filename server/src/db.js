@@ -274,6 +274,8 @@ if (!hasCol('rooms', 'join_mode')) {
     ALTER TABLE rooms ADD COLUMN pw TEXT NOT NULL DEFAULT '';
     ALTER TABLE rooms ADD COLUMN description TEXT NOT NULL DEFAULT '';`);
 }
+// AI 커넥터 계정: 이 사람의 AI 요청을 다른 계정(예: 부모님)의 커넥터가 대신 처리해도 된다 (그 계정의 id)
+if (!hasCol('users', 'connector_id')) db.exec('ALTER TABLE users ADD COLUMN connector_id INTEGER');
 if (!hasCol('room_members', 'status')) db.exec("ALTER TABLE room_members ADD COLUMN status TEXT NOT NULL DEFAULT 'active'"); // active | pending
 
 // AI 채점 (받아쓰기·서술형/논술): 점수·피드백·문장별 결과. 채점 요청 시각, 제출한 답안 그림(받아쓰기 칸·노트)

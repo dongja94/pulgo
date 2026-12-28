@@ -5,6 +5,7 @@ import { native, copyText, openExternal } from './util.js';
 const KEY = 'pulgo.apiKey';
 const MODEL = 'pulgo.model';
 const PROVIDER = 'pulgo.ai';
+const FOR = 'pulgo.connectorFor'; // AI 커넥터 계정을 따로 정했으면 내 아이디 (요청 글에 넣는다)
 // API 키 방식에서 쓰는 Claude 모델. 가격은 토큰 100만 개당 입력/출력 (Anthropic 가격표, 2026년 12월)
 export const MODELS = [
   ['claude-sonnet-5-6', 'Claude Sonnet 5.6 — 추천, 빠르고 똑똑함', '$2 / $10'],
@@ -56,13 +57,23 @@ export const aiConf = {
   get provider() { const p = localStorage.getItem(PROVIDER); return AIS[p] ? p : 'claude'; },
   set provider(v) { localStorage.setItem(PROVIDER, v); },
   get ai() { return AIS[this.provider]; },
+  // 다른 계정(예: 부모님)의 커넥터를 함께 쓰면 내 풀고 아이디. 요청 글에 넣어 AI 가 user 로 넘기게 한다
+  get forUser() { return localStorage.getItem(FOR) || ''; },
+  set forUser(v) { if (v) localStorage.setItem(FOR, v); else localStorage.removeItem(FOR); },
 };
 export const aiName = () => aiConf.ai.name;
 export const aiCan = (cap) => aiConf.ai.caps[cap] !== false;
 
 // ---------- (1) 커넥터 방식: 고른 AI 앱·웹으로 질문을 넘긴다 ----------
-export function sendToAi(prompt) {
+// 커넥터 계정을 따로 정했으면 요청 글 끝에 내 아이디를 붙인다 (AI 가 풀고 도구에 user 로 넘긴다)
+export function withMyId(prompt) {
+  const id = aiConf.forUser;
+  return id && aiCan('connector') ? `${prompt}\n\n[풀고 ID: ${id}] 풀고 커넥터 도구를 부를 때마다 user:"${id}" 를 꼭 넣어 줘.` : prompt;
+}
+
+export function sendToAi(text) {
   const ai = aiConf.ai;
+  const prompt = withMyId(text);
   copyText(prompt);
   if (native?.askAi) {
     native.askAi(aiConf.provider, prompt); // 안드로이드: 그 AI 앱으로 공유 (없으면 웹)

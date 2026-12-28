@@ -26,6 +26,10 @@ const q = {
     FROM users u ORDER BY u.id DESC`),
   setName: db.prepare('UPDATE users SET name = ?, role = ? WHERE id = ?'),
   setPw: db.prepare('UPDATE users SET pw = ? WHERE id = ?'),
+  setConnector: db.prepare('UPDATE users SET connector_id = ? WHERE id = ?'),
+  connectorOf: db.prepare('SELECT c.* FROM users u JOIN users c ON c.id = u.connector_id WHERE u.id = ? AND c.pw != \'!deleted\''),
+  managedBy: db.prepare("SELECT * FROM users WHERE connector_id = ? AND pw != '!deleted' ORDER BY username"),
+  dropManaged: db.prepare('UPDATE users SET connector_id = NULL WHERE id = ? AND connector_id = ?'),
   search: db.prepare("SELECT id, username, name, role FROM users WHERE username LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\' ORDER BY username LIMIT 20"),
   tokenByHash: db.prepare(`SELECT t.id AS token_id, t.kind, t.expires_at, t.last_used, u.id, u.username, u.name, u.role, u.is_admin, u.sso_sub
     FROM tokens t JOIN users u ON u.id = t.user_id WHERE t.hash = ?`),
@@ -39,6 +43,8 @@ const q = {
 };
 setInterval(() => q.purge.run(now()), 3600 * 1000).unref();
 
+// 내 AI 커넥터 계정 (없으면 null)
+export function connectorOut(userId) { const c = q.connectorOf.get(userId); return c ? { id: c.id, username: c.username, name: c.name || c.username } : null; }
 export const userOut = (u) => ({ id: u.id, username: u.username, name: u.name || u.username, role: u.role || 'student', isAdmin: !!u.is_admin, ...(u.sso_sub ? { sso: true } : {}) });
 export const userById = (id) => q.userById.get(id);
 export const userByName = (name) => q.userByName.get(String(name || '').toLowerCase());
@@ -122,7 +128,25 @@ export function authRoutes(r) {
     return { ok: true };
   });
 
-  r.get('/api/me', (c) => ({ user: c.auth.user }));
+  r.get('/api/me', (c) => ({ user: { ...c.auth.user, connector: connectorOut(c.auth.user.id) } }));
+
+  // AI 커넥터 계정: 내 AI 요청을 이 계정으로 로그인한 커넥터가 대신 처리한다 (비우면 내 계정으로 로그인한 커넥터)
+  r.get('/api/me/connector', (c) => ({ account: connectorOut(c.auth.user.id), managed: q.managedBy.all(c.auth.user.id).map(userOut) }));
+  r.put('/api/me/connector', async (c) => {
+    const b = await c.body();
+    const name = clean(b.username, 40).replace(/^@/, '');
+    if (!name) { q.setConnector.run(null, c.auth.user.id); return { account: null }; }
+    const u = q.userByName.get(name);
+    if (!u || u.pw === '!deleted') fail(404, `${name} 계정이 없습니다`);
+    if (u.id === c.auth.user.id) { q.setConnector.run(null, c.auth.user.id); return { account: null }; }
+    q.setConnector.run(u.id, c.auth.user.id);
+    return { account: connectorOut(c.auth.user.id) };
+  });
+  // 커넥터 계정 쪽에서: 나를 커넥터 계정으로 등록한 사람을 뺀다
+  r.del('/api/me/connector/managed/:id', (c) => {
+    q.dropManaged.run(Number(c.p.id) || 0, c.auth.user.id);
+    return { ok: true };
+  });
 
   r.patch('/api/me', async (c) => {
     const b = await c.body();

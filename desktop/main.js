@@ -38,9 +38,32 @@ if (!app.requestSingleInstanceLock()) {
     createWindow();
     createTray();
     Menu.setApplicationMenu(null);
+    setTimeout(checkStoreUpdate, 3000); // 스토어에 새 버전이 있으면 알림
   });
   app.on('before-quit', () => { quitting = true; });
   app.on('window-all-closed', () => { if (quitting) app.quit(); });
+}
+
+// Begent Store 업데이트 확인 (store 의 docs/UPDATE_API.md 규격). 실패는 조용히 무시한다
+const STORE = 'https://store.begentgroup.com';
+const STORE_SLUG = 'app-3193cc'; // 풀고
+async function checkStoreUpdate() {
+  try {
+    const url = `${STORE}/api/v1/apps/${STORE_SLUG}/version?platform=windows&current=${encodeURIComponent(app.getVersion())}`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
+    if (!res.ok) return;
+    const j = await res.json();
+    if (!j.update_available || !j.latest) return;
+    const pageUrl = j.latest.page_url || j.page_url || `${STORE}/app/${STORE_SLUG}`;
+    const notes = String(j.latest.notes || '').trim();
+    const opts = {
+      type: 'info', buttons: ['확인', '나중에'], defaultId: 0, cancelId: 1, title: '풀고 업데이트',
+      message: `새 버전 ${j.latest.version} 이 나왔어요 (지금 ${app.getVersion()}).`,
+      detail: `스토어에서 새 버전을 받을까요?${notes ? `\n\n바뀐 점\n${notes}` : ''}`,
+    };
+    const { response } = win && !win.isDestroyed() ? await dialog.showMessageBox(win, opts) : await dialog.showMessageBox(opts);
+    if (response === 0) shell.openExternal(pageUrl);
+  } catch { /* 무시 */ }
 }
 
 function isOurs(url) {

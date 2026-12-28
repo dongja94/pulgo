@@ -15,6 +15,7 @@ const PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 const VERSION = '1.0.0';
 
 const INSTRUCTIONS = `풀고(pulgo) 문제집 앱의 서버입니다. 사용자는 주로 초·중·고 학생이고, 갤럭시탭에서 S펜으로 문제를 풉니다.
+- 여러 학생이 한 AI 계정을 함께 쓸 수 있습니다 (예: 부모님 계정으로 커넥터에 로그인하고 아이들이 함께 씀). 요청 글에 "[풀고 ID: 아이디]" 가 있으면 그 학생의 요청이니 모든 풀고 도구에 user:"아이디" 를 넣으세요. 그 학생이 앱 설정에서 지금 로그인한 계정을 커넥터 계정으로 등록해 두었으면 그 학생 대신 처리됩니다. ID 가 없으면 user 를 비우세요 (로그인한 계정 본인). 누가 요청했는지 모르겠으면 list_my_students 로 함께 쓰는 학생을 보고 물어보세요.
 - "이 문제/이 개념 모르겠어", "지금 푸는 거" 라고 하면 get_current_study 로 지금 보고 있는 항목(개념/문제), 학생의 풀이 노트(그림), 제출 기록을 먼저 보세요.
 - 앱에서 "Claude 에게 묻기" 로 보낸 질문은 get_pending_questions 로 확인할 수 있습니다.
 - 설명은 대화에도 쓰고, send_explanation 으로 앱 화면에도 보내세요 (question_id 가 있으면 함께). 앱에는 마크다운과 $수식$(KaTeX) 이 그대로 보입니다.
@@ -121,6 +122,20 @@ export function mcpRoutes({ oauth }) {
   };
 
   const tools = {
+    list_my_students: {
+      description: '이 커넥터(로그인한 계정)를 함께 쓰는 학생들: 앱 설정에서 이 계정을 AI 커넥터 계정으로 등록한 사람. 이 학생들의 요청은 도구에 user:"아이디" 를 넣어 대신 처리할 수 있다.',
+      inputSchema: { type: 'object', properties: {} },
+      annotations: { title: '함께 쓰는 학생', readOnlyHint: true },
+      noUser: true,
+      run(auth) {
+        const me = auth.via || auth.user;
+        const list = db.prepare("SELECT username, name FROM users WHERE connector_id = ? AND pw != '!deleted' ORDER BY username").all(me.id);
+        const head = `로그인한 계정: ${me.username}${me.name ? ` (${me.name})` : ''}`;
+        if (!list.length) return `${head}\n이 계정을 커넥터 계정으로 등록한 학생이 없습니다. 학생이 풀고 앱의 설정 → AI 연결 → "AI 커넥터 계정" 에 ${me.username} 을 적으면 함께 쓸 수 있습니다.`;
+        return `${head}\n함께 쓰는 학생 (도구에 user:"아이디" 로 넣으세요):\n${list.map((u) => `- ${u.username}${u.name && u.name !== u.username ? ` (${u.name})` : ''}`).join('\n')}`;
+      },
+    },
+
     get_current_study: {
       description: '학생이 지금 앱에서 보고 있는 항목(개념 설명 또는 문제)의 전체 내용, 정답·해설, 학생의 풀이 노트(손글씨 그림)와 제출 기록, 아직 답하지 않은 질문. "이거 모르겠어" 같은 질문에 먼저 부르세요.',
       inputSchema: { type: 'object', properties: { workbook_id: { type: 'integer', description: '특정 문제집의 위치 (선택)' } } },
@@ -486,7 +501,22 @@ export function mcpRoutes({ oauth }) {
     },
   };
 
-  const toolList = Object.entries(tools).map(([name, t]) => ({ name, description: t.description, inputSchema: t.inputSchema, annotations: t.annotations }));
+  // 모든 도구에 user(누구 대신 처리할지)를 받는다
+  const USER_PROP = { type: 'string', description: '요청한 학생의 풀고 아이디 (요청 글의 "[풀고 ID: …]"). 그 학생이 이 계정을 커넥터 계정으로 등록했으면 그 학생 대신 처리한다. 없으면 로그인한 계정 본인' };
+  const toolList = Object.entries(tools).map(([name, t]) => ({
+    name, description: t.description, annotations: t.annotations,
+    inputSchema: t.noUser ? t.inputSchema : { ...t.inputSchema, properties: { user: USER_PROP, ...t.inputSchema.properties } },
+  }));
+
+  // user 가 있으면 그 학생으로 바꿔 처리한다. 그 학생이 이 계정을 커넥터 계정으로 등록했을 때만
+  const actAs = (auth, name) => {
+    const want = clean(name, 40).replace(/^@/, '');
+    if (!want || want === auth.user.username) return auth;
+    const u = db.prepare('SELECT id, username, name, connector_id, pw FROM users WHERE username = ?').get(want);
+    if (!u || u.pw === '!deleted') err(`풀고에 ${want} 계정이 없습니다.`);
+    if (u.connector_id !== auth.user.id) err(`${want} 님은 이 계정(${auth.user.username})을 AI 커넥터 계정으로 등록하지 않았습니다. ${want} 님이 풀고 앱의 설정 → AI 연결 → "AI 커넥터 계정" 에 ${auth.user.username} 을 적으면 대신 처리할 수 있습니다. 지금은 user 를 비우고 로그인한 계정으로만 처리할 수 있습니다.`);
+    return { ...auth, user: { id: u.id, username: u.username, name: u.name || '', isAdmin: false }, via: auth.user };
+  };
 
   function rpc(auth, msg) {
     const { id, method, params = {} } = msg || {};
@@ -508,7 +538,8 @@ export function mcpRoutes({ oauth }) {
         const t = tools[params.name];
         if (!t) return error(-32602, `없는 도구입니다: ${params.name}`);
         try {
-          const r = t.run(auth, params.arguments || {});
+          const args = params.arguments || {};
+          const r = t.run(t.noUser ? auth : actAs(auth, args.user), args);
           return reply(typeof r === 'string' ? { content: [{ type: 'text', text: r }] } : r);
         } catch (e) {
           if (!(e instanceof ToolError)) console.error(new Date().toISOString(), 'mcp', params.name, e);

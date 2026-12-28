@@ -634,6 +634,37 @@ async function viewSettings(el) {
         h('a', { class: 'btn small', href: ai.setupUrl, target: '_blank', rel: 'noopener', text: `${ai.name} 열기` })));
   };
   drawAi();
+  // AI 커넥터 계정: 가족이 AI 계정 하나를 함께 쓸 때 (예: 아이 → 부모님 계정)
+  const connIn = h('input', { placeholder: '예: 부모님의 풀고 아이디 (비우면 내 계정)', value: me.connector?.username || '', autocomplete: 'off' });
+  const connInfo = h('div', { class: 'conn-info' });
+  const managed = h('div');
+  const drawConn = () => {
+    const c = state.me.connector;
+    clear(connInfo).append(c
+      ? h('p', { class: 'ok-note' }, `✓ ${c.name}(${c.username}) 계정의 커넥터를 함께 써요. 나는 AI 에 따로 연결하지 않아도 되고, AI 앱에서 ${c.username} 계정으로 풀고 커넥터를 연결해 두면 돼요. AI 에게 보내는 요청에 내 아이디(${me.username})가 함께 들어가서 AI 가 내 문제·노트를 찾아 처리해요.`)
+      : h('p', { class: 'muted small', text: '지금은 내 계정으로 커넥터에 로그인해요 (위의 연결 방법대로 AI 에 연결하고 내 계정으로 로그인).' }));
+  };
+  const saveConn = async (v) => {
+    try {
+      const r = await put('/api/me/connector', { username: v });
+      state.me = { ...state.me, connector: r.account };
+      session.set(session.token, state.me);
+      aiConf.forUser = r.account ? me.username : '';
+      connIn.value = r.account?.username || '';
+      drawConn();
+      toast(r.account ? `${r.account.username} 계정의 커넥터를 함께 쓰도록 했어요` : '내 계정으로 커넥터를 쓰도록 했어요');
+    } catch (e) { toast(e.message, { kind: 'error' }); }
+  };
+  const loadManaged = async () => {
+    const r = await get('/api/me/connector');
+    clear(managed);
+    if (!r.managed.length) return;
+    managed.append(h('h4', { text: '내 커넥터를 함께 쓰는 사람' }),
+      h('p', { class: 'muted small', text: `이 사람들이 AI 에게 부탁하면 ${me.username} 계정으로 로그인한 커넥터가 그 사람 대신 문제·노트를 읽고 설명·채점을 보내요.` }),
+      h('div', { class: 'list' }, r.managed.map((u) => h('div', { class: 'list-row' }, h('span', { class: 'grow', text: `${u.name} (${u.username})` }),
+        h('button', { class: 'btn small', text: '빼기', onclick: async () => { await del(`/api/me/connector/managed/${u.id}`); loadManaged(); } })))));
+  };
+  drawConn();
   const tokens = h('div', { class: 'list' });
 
   el.append(h('div', { class: 'page-head' }, h('h1', { text: '⚙️ 설정' })),
@@ -657,6 +688,11 @@ async function viewSettings(el) {
     h('section', { class: 'card', id: 'claude' }, h('h2', { text: '🤖 AI 연결 (커넥터)' }),
       h('p', { text: '쓰고 있는 AI 에 풀고를 한 번 연결해 두면, AI 앱·웹에서 "이 문제 모르겠어" 라고만 해도 AI 가 지금 푸는 문제와 손글씨 노트를 직접 보고 설명을 이 앱 화면으로 보내 줍니다. 각자 자기 AI 계정(구독)으로 쓰므로 API 요금이 없습니다. 쓸 AI 를 고르세요.' }),
       aiBox,
+      h('h3', { text: '👪 AI 커넥터 계정' }),
+      h('p', { class: 'small', text: 'AI 계정(구독) 하나를 가족이 함께 쓸 때 적어요. 여기에 계정(예: 부모님의 풀고 아이디)을 적으면, 그 계정으로 로그인한 AI 커넥터가 내 요청을 대신 처리해요. 비워 두면 내 계정으로 커넥터에 로그인해요.' }),
+      h('div', { class: 'row' }, connIn, h('button', { class: 'btn primary', text: '저장', onclick: () => saveConn(connIn.value.trim()) }),
+        h('button', { class: 'btn', text: '비우기', onclick: () => saveConn('') })),
+      connInfo, managed,
       h('h3', { text: '연결된 AI' }), grants),
 
     h('section', { class: 'card' }, h('h2', { text: '⚡ Claude API 키 (선택)' }),
@@ -700,6 +736,7 @@ async function viewSettings(el) {
       h('button', { class: 'btn small', text: '지우기', onclick: async () => { await del(`/api/tokens/${t.id}`); loadTokens(); } })));
   };
   loadGrants();
+  loadManaged().catch(() => {});
   loadTokens();
 }
 
@@ -782,6 +819,7 @@ async function start() {
   try {
     const r = await get('/api/me');
     state.me = r.user;
+    aiConf.forUser = r.user.connector ? r.user.username : '';
     session.set(session.token, r.user);
   } catch (e) {
     if (e.status === 401 || !session.user) { viewLogin(); return; }
