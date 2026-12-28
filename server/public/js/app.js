@@ -635,7 +635,8 @@ async function viewSettings(el) {
 
   el.append(h('div', { class: 'page-head' }, h('h1', { text: '⚙️ 설정' })),
     h('section', { class: 'card' }, h('h2', { text: '내 정보' }),
-      h('p', { class: 'muted', text: `아이디: ${me.username} (친구가 이 아이디로 나를 추가합니다)` }),
+      h('div', { class: 'row account-row' }, h('p', { class: 'muted grow', text: `아이디: ${me.username} (친구가 이 아이디로 나를 추가합니다)${me.sso ? ' · Begent 계정으로 로그인함' : ''}` }),
+        h('button', { class: 'btn danger small', text: '로그아웃', onclick: logout })),
       me.sso ? h('p', {}, `이름: ${me.name} `, h('span', { class: 'muted small', text: '(Begent 계정의 이름을 씁니다)' })) : h('label', { class: 'field' }, '이름', name),
       h('label', { class: 'field' }, '나는', role),
       h('button', { class: 'btn primary', text: '저장', onclick: async () => {

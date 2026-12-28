@@ -68,7 +68,9 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--brand-l); b
 body.online .live-dot { background: var(--brand); }
 #view { max-width: 1200px; margin: 0 auto; padding: 16px 20px 60px; }
 #view.full { max-width: none; padding: 0; height: calc(100vh - var(--top)); height: calc(100dvh - var(--top)); overflow: hidden; }
-@media (max-width: 760px) { .nav-label { display: none; } .nav-item { padding: 8px 10px; } .logo span { display: none; } }
+/* 메뉴 8개가 한 줄에 다 보이도록: 좁으면 글자를 숨기고 아이콘만 (설정이 오른쪽 밖으로 밀려 안 보이던 문제) */
+@media (max-width: 1200px) { .nav-label { display: none; } .nav-item { padding: 8px 10px; } }
+@media (max-width: 760px) { .logo span { display: none; } .nav-item { padding: 8px 8px; } }
 
 /* 토스트·모달 */
 #toasts { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 100; display: flex; flex-direction: column; gap: 8px; align-items: center; pointer-events: none; }

@@ -24,7 +24,7 @@ export const AIS = {
     caps: { connector: true, write: true, prefill: true }, verified: true,
     summary: '풀고 커넥터로 문제와 손글씨 노트를 직접 보고, 설명을 이 앱으로 보내 주고, 비슷한 문제·문제집도 만들어 넣어 줍니다.',
     limits: ['무료 요금제도 커스텀 커넥터를 1개까지 쓸 수 있습니다.'],
-    steps: ['PC 브라우저에서 claude.ai → 맞춤 설정 → 커넥터 를 엽니다.', '"커스텀 커넥터 추가" 에서 이름은 풀고, 주소는 아래 주소를 넣습니다.', '연결을 누르면 풀고 로그인 화면이 나옵니다. 허용하면 끝! 휴대폰·태블릿 Claude 앱에서도 바로 쓸 수 있습니다.'],
+    steps: ['PC 브라우저에서 claude.ai → 맞춤 설정 → 커넥터 를 엽니다.', '"커스텀 커넥터 추가" 에서 이름은 풀고, 주소는 아래 주소를 넣습니다.', '연결을 누르면 Begent 계정 로그인 화면이 나옵니다. 허용하면 끝! 휴대폰·태블릿 Claude 앱에서도 바로 쓸 수 있습니다.'],
     setupUrl: 'https://claude.ai/customize/connectors',
   },
   chatgpt: {
@@ -33,7 +33,7 @@ export const AIS = {
     caps: { connector: true, write: true, prefill: true }, verified: false,
     summary: 'ChatGPT 에 풀고를 MCP 서버(앱)로 연결하면 Claude 처럼 문제와 노트를 읽고 설명을 보내 줄 수 있습니다.',
     limits: ['설명 보내기·문제 넣기 같은 "쓰기" 는 Business·Enterprise·Edu 요금제에서만 된다는 보고가 있습니다 (Plus·Pro 는 읽기만 될 수 있음).', '연결은 PC 웹(chatgpt.com)에서 합니다.', '아직 풀고에서 확인하지 않았습니다.'],
-    steps: ['PC 브라우저에서 chatgpt.com → 설정 → 앱(또는 커넥터·Plugins) 을 엽니다. 메뉴에 없으면 "고급 → 개발자 모드" 를 켭니다.', '"사용자 지정 MCP 서버/앱 만들기" 에서 이름은 풀고, 주소는 아래 주소, 인증은 OAuth 를 고릅니다.', '풀고 로그인 화면이 나오면 허용합니다.'],
+    steps: ['PC 브라우저에서 chatgpt.com → 설정 → 앱(또는 커넥터·Plugins) 을 엽니다. 메뉴에 없으면 "고급 → 개발자 모드" 를 켭니다.', '"사용자 지정 MCP 서버/앱 만들기" 에서 이름은 풀고, 주소는 아래 주소, 인증은 OAuth 를 고릅니다.', 'Begent 계정 로그인 화면이 나오면 로그인하고 허용합니다.'],
     setupUrl: 'https://chatgpt.com/#settings',
   },
   gemini: {
@@ -42,7 +42,7 @@ export const AIS = {
     caps: { connector: true, write: true, prefill: false }, verified: false,
     summary: 'Gemini 에 풀고를 커스텀 앱(MCP)으로 연결하면 문제와 노트를 읽고 설명을 보내 줄 수 있습니다.',
     limits: ['커스텀 앱 연결은 지금 미국·18세 이상 개인 계정에서만 된다는 보고가 있습니다.', '주소로 질문을 채워 열 수 없어서, 질문은 복사해 두고 Gemini 를 엽니다. 입력창에 붙여넣으세요.', '아직 풀고에서 확인하지 않았습니다.'],
-    steps: ['PC 브라우저에서 gemini.google.com → 설정 → 연결된 앱(Connected Apps) 을 엽니다.', '"커스텀 앱 추가(Add a custom app)" 에 아래 주소를 넣습니다.', '풀고 로그인 화면이 나오면 허용합니다.'],
+    steps: ['PC 브라우저에서 gemini.google.com → 설정 → 연결된 앱(Connected Apps) 을 엽니다.', '"커스텀 앱 추가(Add a custom app)" 에 아래 주소를 넣습니다.', 'Begent 계정 로그인 화면이 나오면 로그인하고 허용합니다.'],
     setupUrl: 'https://gemini.google.com/app',
   },
 };
