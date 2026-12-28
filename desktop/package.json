@@ -1,7 +1,7 @@
 {
   "name": "pulgo-desktop",
   "productName": "Pulgo",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "풀고 PC 앱 (문제집·노트·친구와 함께 공부)",
   "main": "main.js",
   "private": true,
