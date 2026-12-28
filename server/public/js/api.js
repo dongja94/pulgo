@@ -55,6 +55,13 @@ const EVENTS = ['hello', 'position', 'explanation', 'graded', 'question', 'items
   'call-ring', 'call-cancel', 'call-ended', 'call-peer-joined', 'call-peer-left', 'call-peer-state', 'call-declined', 'rtc', 'room-event', 'pointer'];
 
 let es = null;
+let everConnected = false;
+// 다시 연결되면(앱이 AI 앱에 갔다 돌아오는 등) 놓친 알림을 화면이 다시 확인하도록 'resync' 를 알린다
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || !session.token) return;
+  if (!es || es.readyState === EventSource.CLOSED) connectLive();
+  bus.emit('resync');
+});
 export function connectLive() {
   es?.close();
   if (!session.token) return;
@@ -62,7 +69,12 @@ export function connectLive() {
   for (const ev of EVENTS) {
     es.addEventListener(ev, (e) => {
       const d = JSON.parse(e.data);
-      if (ev === 'hello') { session.clientId = d.clientId; bus.emit('connected', d); }
+      if (ev === 'hello') {
+        session.clientId = d.clientId;
+        bus.emit('connected', d);
+        if (everConnected) bus.emit('resync');
+        everConnected = true;
+      }
       bus.emit(ev, d);
     });
   }

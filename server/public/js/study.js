@@ -677,12 +677,12 @@ export async function viewStudy(el, { wbId, itemId }) {
     const r = await get(`/api/explanations?itemId=${item.id}`);
     clear(explList);
     if (!r.explanations.length) explList.append(h('p', { class: 'muted', text: '아직 받은 설명이 없습니다.' }));
-    for (const e of r.explanations) explList.append(explCard(e));
+    for (const e of r.explanations) { seenExpl.add(e.id); explList.append(explCard(e)); }
   }
 
   function explCard(e, fresh) {
     const who = e.source === 'claude' ? `🤖 ${e.author || 'Claude'} (커넥터)` : e.source === 'api' ? `⚡ ${e.author || 'Claude'}` : `👩‍🏫 ${e.author}`;
-    return h('div', { class: `expl-card ${fresh ? 'fresh' : ''}` },
+    return h('div', { class: `expl-card ${fresh ? 'fresh' : ''}`, 'data-eid': String(e.id) },
       h('div', { class: 'expl-meta' }, h('strong', { text: who }), h('span', { class: 'muted small', text: fmtTime(e.createdAt) }),
         h('button', { class: 'icon-btn small', title: '지우기', text: '🗑', onclick: async (ev) => { await del(`/api/explanations/${e.id}`); ev.target.closest('.expl-card').remove(); } })),
       e.question ? h('div', { class: 'expl-q', text: `Q. ${e.question}` }) : null,
@@ -696,6 +696,8 @@ export async function viewStudy(el, { wbId, itemId }) {
   }
 
   let waiting = null;
+  let waitQid = null; // 커넥터 AI 의 설명을 기다리는 질문 번호
+  const seenExpl = new Set();
   async function doAsk(text, to, withNote) {
     text = (text || '').trim() || '이 문제를 어떻게 푸는지 모르겠어요.';
     const image = withNote ? ink.toPNG(900) : null;
@@ -720,6 +722,7 @@ export async function viewStudy(el, { wbId, itemId }) {
       if (to.startsWith('u:')) {
         toast('질문을 보냈습니다. 답이 오면 이 화면에 나타납니다');
       } else {
+        waitQid = r.question.id;
         const msg = sendToClaude(connectorPrompt.question(r.question.id, text, item));
         toast(msg, { ms: 6000 });
         waiting?.remove();
@@ -835,14 +838,33 @@ export async function viewStudy(el, { wbId, itemId }) {
     if (gradeBox?.showGrade && (waitingGrade === g.attemptId || !waitingGrade)) gradeBox.showGrade(g);
     toast(`🤖 채점이 끝났어요: ${g.score} / ${g.maxScore}점`);
   }));
-  cleanups.push(bus.on('explanation', (e) => {
-    if (e.itemId === item.id) {
+  const showNewExpl = (e) => {
+    if (e.itemId !== item.id || seenExpl.has(e.id)) return;
+    seenExpl.add(e.id);
+    if (e.questionId && e.questionId === waitQid) waitQid = null;
+    {
       waiting?.remove();
       waiting = null;
       if (!side.classList.contains('open') || sideTab !== 'ai') openSide('ai');
       else explList.querySelector('.muted')?.remove();
-      setTimeout(() => explList.prepend(explCard(e, true)), side.querySelector('.expl-list') ? 0 : 300);
+      setTimeout(() => { if (!explList.querySelector(`[data-eid="${e.id}"]`)) explList.prepend(explCard(e, true)); }, side.querySelector('.expl-list') ? 0 : 300);
       toast(e.source === 'person' ? `${e.author} 님이 답했어요` : 'Claude 의 설명이 도착했어요');
+    }
+  };
+  cleanups.push(bus.on('explanation', showNewExpl));
+  // AI 앱에 갔다 돌아오면 연결이 끊겨 알림을 놓쳤을 수 있다: 기다리던 설명·채점을 다시 확인
+  cleanups.push(bus.on('resync', async () => {
+    if (waitQid) {
+      try {
+        const r = await get(`/api/explanations?itemId=${item.id}`);
+        for (const e of r.explanations.filter((x) => x.questionId === waitQid).reverse()) showNewExpl(e);
+      } catch { /* 다음에 */ }
+    }
+    if (waitingGrade && gradeBox?.showGrade) {
+      try {
+        const x = await get(`/api/attempts/${waitingGrade}`);
+        if (x.grade?.gradedAt) { waitingGrade = null; gradeBox.showGrade(x.grade); toast(`🤖 채점이 끝났어요: ${x.grade.score} / ${x.grade.maxScore}점`); }
+      } catch { /* 다음에 */ }
     }
   }));
   cleanups.push(bus.on('items-added', async (d) => {
