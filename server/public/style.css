@@ -64,6 +64,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--brand-l); b
 .nav-item.on { background: var(--brand-l); color: var(--brand-d); font-weight: 600; }
 .nav-icon { font-size: 1.15rem; }
 .nav-badge:not(:empty) { position: absolute; top: 4px; right: 2px; background: var(--red); color: #fff; font-size: .7rem; border-radius: 99px; padding: 0 6px; min-width: 18px; text-align: center; }
+.nav-pin { flex: none; }
 .live-dot { width: 10px; height: 10px; border-radius: 50%; background: #d1d5db; flex: none; }
 body.online .live-dot { background: var(--brand); }
 #view { max-width: 1200px; margin: 0 auto; padding: 16px 20px 60px; }

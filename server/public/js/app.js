@@ -26,14 +26,17 @@ function shell() {
   clear(app);
   const nav = [
     ['#/', '📚', '내 문제집'], ['#/store', '🏪', '문제집 스토어'], ['#/wrong', '📕', '오답노트'], ['#/records', '📝', '기록'], ['#/questions', '❓', '질문'],
-    ['#/chats', '💬', '친구·대화'], ['#/rooms', '👥', '그룹스터디'], ['#/settings', '⚙️', '설정'],
+    ['#/chats', '💬', '친구·대화'], ['#/rooms', '👥', '그룹스터디'],
   ];
   const navEl = h('nav', { class: 'nav' }, nav.map(([href, icon, label]) => h('a', { href, class: 'nav-item', 'data-href': href },
     h('span', { class: 'nav-icon', text: icon }), h('span', { class: 'nav-label', text: label }), href === '#/chats' ? badge : null)));
   view = h('main', { id: 'view' });
   app.append(h('header', { class: 'topbar' },
     h('a', { class: 'logo', href: '#/' }, h('img', { src: '/icon-192.png', alt: '' }), h('span', { text: '풀고' })),
-    navEl, h('span', { class: 'live-dot', title: '실시간 연결' })), view);
+    navEl,
+    // 설정(로그아웃 포함)은 메뉴가 넘쳐도(태블릿 글자 크게 설정 등) 늘 보이게 오른쪽에 고정
+    h('a', { href: '#/settings', class: 'nav-item nav-pin', 'data-href': '#/settings', title: '설정·로그아웃' }, h('span', { class: 'nav-icon', text: '⚙️' }), h('span', { class: 'nav-label', text: '설정' })),
+    h('span', { class: 'live-dot', title: '실시간 연결' })), view);
 }
 
 function setActiveNav(hash) {
