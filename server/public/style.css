@@ -411,9 +411,13 @@ body, .md { word-break: keep-all; }
 /* 받아쓰기 */
 .dict-box { margin: 12px 0; padding: 14px; border: 1px solid var(--line); border-radius: 14px; background: #fffbeb; display: flex; flex-direction: column; gap: 10px; }
 .dict-status { font-size: 1.1rem; font-weight: 600; }
-.dict-nums { display: flex; flex-wrap: wrap; gap: 6px; }
-.dict-num { width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--line); background: #fff; font-weight: 700; cursor: pointer; }
-.dict-num.on { background: #f59e0b; color: #fff; border-color: #f59e0b; }
+.dict-nums-box { background: #fff; border: 2px solid #fcd34d; border-radius: 12px; padding: 8px 10px; }
+.dict-nums-label { font-weight: 700; color: #92400e; margin-bottom: 6px; }
+.dict-nums { display: flex; flex-wrap: wrap; gap: 8px; }
+.dict-num { width: 48px; height: 48px; border-radius: 50%; border: 2px solid #f59e0b; background: #fffbeb; color: #92400e; font-size: 1.15rem; font-weight: 800; cursor: pointer; }
+.dict-num:active { transform: scale(.94); }
+.dict-num.on { background: #f59e0b; color: #fff; border-color: #d97706; box-shadow: 0 0 0 3px #fde68a; }
+.dict-opts { gap: 14px; font-size: .9rem; color: var(--muted); }
 /* 서술형·논술 */
 .essay-info { margin: 8px 0; padding: 10px 12px; background: #f8fafc; border-radius: 10px; }
 .essay-info details { margin-top: 6px; }

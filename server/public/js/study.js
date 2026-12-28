@@ -1,10 +1,10 @@
 // 문제 풀이 화면: 왼쪽 개념·문제, 오른쪽 S펜 풀이 노트, 옆 서랍에 AI 설명·질문·학습토론
 import { get, put, post, del, bus, session } from './api.js';
-import { h, clear, toast, modal, fmtTime, debounce, deviceName } from './util.js';
+import { h, clear, toast, modal, confirmBox, fmtTime, debounce, deviceName } from './util.js';
 import { md, mdEl, mdInline } from './md.js';
 import { InkCanvas, inkToolbar } from './ink.js';
 import { aiConf, aiName, aiCan, aiCanMake, sendToClaude, connectorPrompt, explainWithApi, makeProblemsWithApi, problemText, gradeWithApi } from './ai.js';
-import { makePaper, DictationPlayer, gradeCard } from './dictation.js';
+import { makePaper, DictationPlayer, gradeCard, CELL_SIZES, getCell, setCell } from './dictation.js';
 import { state, go, loadFriends, userPicker, subjectGroup } from './app.js';
 import { attachLookup, toggleTranslation, readAloud, stopReading, closePopup } from './lookup.js';
 import { speak, stopSpeaking, playScript, parseScript, canListen, listen, stopListening, listenUnavailableReason } from './speech.js';
@@ -144,6 +144,19 @@ export async function viewStudy(el, { wbId, itemId }) {
 
   // ----- 그리기 -----
   let player = null; // 받아쓰기 불러 주기
+  // 받아쓰기 칸 공책 (칸 크기는 기기마다 기억)
+  let paperP = null;
+  const applyPaper = () => { paperP = makePaper(item.dictation, () => player?.cur ?? -1, getCell()); ink.setPaper(paperP.paper, paperP.height); };
+  // 지금 부르는 번호의 칸 줄이 보이게 노트를 스크롤
+  const scrollToRow = (i) => {
+    const row = paperP?.layout.rows[i];
+    const sc = row && ink._scroller();
+    if (!sc) return;
+    const canvasTop = ink.canvas.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop;
+    const top = canvasTop + (row.y - 30) * ink.scale;
+    const bottom = canvasTop + (row.y + row.h + 30) * ink.scale;
+    if (top < sc.scrollTop || bottom > sc.scrollTop + sc.clientHeight) sc.scrollTo({ top: Math.max(0, top - 10), behavior: 'smooth' });
+  };
   let autoWide = false;
   cleanups.push(() => player?.stop());
   function render() {
@@ -162,8 +175,7 @@ export async function viewStudy(el, { wbId, itemId }) {
     player?.stop();
     player = null;
     if (item.type === 'dictation') {
-      const P = makePaper(item.dictation, () => player?.cur ?? -1);
-      ink.setPaper(P.paper, P.height);
+      applyPaper();
       if (!main.classList.contains('note-wide')) { main.classList.add('note-wide'); autoWide = true; }
       main.classList.remove('no-note');
     } else {
@@ -341,31 +353,71 @@ export async function viewStudy(el, { wbId, itemId }) {
       const nums = h('div', { class: 'dict-nums' });
       const playBtn = h('button', { class: 'btn primary big' });
       const againBtn = h('button', { class: 'btn', text: '🔁 다시 듣기', onclick: () => player.again() });
-      const nextBtn2 = h('button', { class: 'btn', text: '⏭ 다 썼어요 · 다음', onclick: () => { if (player.wait > 0) player.skipWait(); else if (player.cur < player.n - 1) player.play(player.cur + 1); } });
+      const restartBtn = h('button', { class: 'btn', text: '🔄 처음부터 다시', onclick: restart });
       const speed = h('select', { onchange: (e) => player.setRate(Number(e.target.value)) },
         [['0.7', '🐢 천천히'], ['0.85', '보통'], ['1', '🐇 빠르게']].map(([v, l]) => h('option', { value: v, text: l })));
+      // 칸 크기: 바꾸면 칸 위치가 달라져서, 이미 쓴 글씨가 있으면 지우고 바꾼다
+      const cellSel = h('select', { onchange: async (e) => {
+        const v = Number(e.target.value);
+        if (!ink.isEmpty() && !(await confirmBox('칸 크기 바꾸기', '칸 크기를 바꾸면 이미 쓴 글씨와 칸이 어긋나요. 쓴 글씨를 지우고 칸 크기를 바꿀까요?', '지우고 바꾸기'))) { e.target.value = String(getCell()); return; }
+        if (!ink.isEmpty()) { ink.clear(); saveNote(); }
+        setCell(v);
+        applyPaper();
+      } }, CELL_SIZES.map(([v, l]) => h('option', { value: String(v), text: l })));
+      cellSel.value = String(getCell());
       player = new DictationPlayer(D, { onState: draw, onError: (e) => toast(e.message || '읽어 주기를 할 수 없어요', { kind: 'error', ms: 9000 }) });
       speed.value = String(player.rate);
+      let shownRow = -1;
       function draw() {
         const p = player;
-        playBtn.textContent = p.playing ? '⏸ 멈추기' : p.done ? '🔁 처음부터 다시 듣기' : p.cur < 0 ? '▶ 받아쓰기 시작' : '▶ 이어서 듣기';
+        const last = p.cur >= p.n - 1;
+        playBtn.textContent = p.playing ? '⏸ 멈추기' : p.cur < 0 ? '▶ 받아쓰기 시작' : last ? '✅ 다 불렀어요' : `✍️ 다 썼어요 · ${p.cur + 2}번 듣기`;
+        playBtn.disabled = !p.playing && p.cur >= 0 && last;
         againBtn.disabled = p.cur < 0;
-        nextBtn2.disabled = p.cur < 0 || (p.cur >= p.n - 1 && !p.wait);
-        status.textContent = p.cur < 0 ? `문장 ${p.n}개를 하나씩 ${D.repeat}번 불러 줘요. 잘 듣고 오른쪽 칸에 번호에 맞춰 쓰세요.`
-          : p.done && !p.playing ? '다 불렀어요! 다시 확인하고 제출하세요.'
-            : p.wait > 0 ? `✍️ ${p.cur + 1}번 쓰는 시간… ${p.wait}초 뒤 ${p.cur + 2}번` : `🔊 ${p.cur + 1}번 / ${p.n}`;
+        restartBtn.disabled = p.cur < 0;
+        status.textContent = p.cur < 0 ? `문장 ${p.n}개를 하나씩 ${p.repeat}번씩 불러 줘요. 잘 듣고 오른쪽 칸에 번호에 맞춰 쓰세요.`
+          : p.playing ? `🔊 ${p.cur + 1}번 / ${p.n}${p.time ? ` · ${p.time}/${p.repeat}번째 읽는 중` : ''}`
+            : last ? '다 불렀어요! 다시 확인하고 제출하세요.' : `✍️ ${p.cur + 1}번을 다 쓰면 아래 버튼을 눌러 ${p.cur + 2}번을 들어요.`;
         nums.querySelectorAll('button').forEach((b, i) => b.classList.toggle('on', i === p.cur));
         ink.redraw(); // 지금 문장 줄 표시
+        if (p.cur >= 0 && p.cur !== shownRow) { shownRow = p.cur; scrollToRow(p.cur); }
       }
       playBtn.onclick = () => {
         if (player.playing) player.stop();
-        else if (player.done) { player.reset(); player.play(0); }
-        else player.play();
+        else if (player.cur < 0) player.play(0);
+        else player.next();
       };
+      // 처음부터 다시: 쓴 글씨를 지울지 고른다
+      async function restart() {
+        let wipe = false;
+        if (!ink.isEmpty()) {
+          const pick = await new Promise((res) => {
+            let done = false;
+            modal('처음부터 다시', h('p', { text: '1번부터 다시 불러 줄게요. 지금까지 쓴 글씨는 어떻게 할까요?' }), [
+              { label: '취소', onClick: () => { done = true; res(null); } },
+              { label: '글씨는 두기', onClick: () => { done = true; res('keep'); } },
+              { label: '지우고 다시', kind: 'primary', onClick: () => { done = true; res('wipe'); } },
+            ], { onClose: () => { if (!done) res(null); } });
+          });
+          if (!pick) return;
+          wipe = pick === 'wipe';
+        }
+        if (wipe) { ink.clear(); saveNote(); }
+        player.reset();
+        shownRow = -1;
+        player.play(0);
+      }
       nums.append(...D.sentences.map((_, i) => h('button', { class: 'dict-num', text: String(i + 1), title: `${i + 1}번 다시 듣기`, onclick: () => player.again(i) })));
-      wrap.append(status, h('div', { class: 'row wrap' }, playBtn, againBtn, nextBtn2, h('label', { class: 'small' }, '빠르기 ', speed)), nums,
-        h('p', { class: 'muted small', text: '번호를 누르면 그 문장만 다시 들어요. 다 쓰면 제출하고 AI 채점을 받아 보세요.' }));
+      wrap.append(status, h('div', { class: 'row wrap' }, playBtn, againBtn, restartBtn),
+        h('div', { class: 'dict-nums-box' }, h('div', { class: 'dict-nums-label', text: '🔢 번호를 누르면 그 문장만 다시 들어요' }), nums),
+        h('div', { class: 'row wrap dict-opts' }, h('label', {}, '빠르기 ', speed), h('label', {}, '✏️ 칸 크기 ', cellSel)));
       draw();
+      // 세로 화면처럼 위쪽 칸이 낮으면 번호 버튼까지 보이게 받아쓰기 상자로 내려 준다
+      requestAnimationFrame(() => {
+        const top = wrap.getBoundingClientRect().top - content.getBoundingClientRect().top + content.scrollTop;
+        const bottom = top + wrap.offsetHeight;
+        if (bottom > content.scrollTop + content.clientHeight) content.scrollTop = Math.max(0, Math.min(top - 8, bottom - content.clientHeight + 8));
+      });
       return wrap;
     }
 

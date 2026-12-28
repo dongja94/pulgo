@@ -24,7 +24,7 @@ const INSTRUCTIONS = `풀고(pulgo) 문제집 앱의 서버입니다. 사용자�
 - 단원 구성은 보통 개념 → 관련 문제 → (단원 끝) 종합테스트(section:"test") 순서입니다.
 - 듣기 문제(국어·영어 듣기평가): 문제·개념에 listen:{lang:"en"|"ko", script, plays} 를 넣으면 앱이 대본을 TTS 로 읽어 줍니다. 대본 줄마다 "M: …", "W: …"(또는 "남: …", "여: …", "A: …") 처럼 말하는 사람을 붙이면 목소리가 바뀝니다. 대본은 학생이 답을 낸 뒤에 보입니다. 본문에는 "대화를 듣고, 두 사람이 만날 장소로 알맞은 것은?" 처럼 지시문만 쓰세요. plays 는 들을 수 있는 횟수(기본 2, 0=제한 없음).
 - 읽기(발음) 문제: type:"speak", speak:{text:"읽을 문장", lang:"en", hide:false, pass:0.8}. 학생이 소리 내어 읽으면 음성 인식으로 맞힌 낱말 비율을 보고 pass 이상이면 정답입니다. hide:true 면 글을 숨기고 들려준 뒤 따라 말하게 합니다. 본문에는 "다음 문장을 소리 내어 읽어 보세요." 같은 지시문을 쓰세요.
-- 받아쓰기(초등 국어·영어): type:"dictation", dictation:{sentences:["문장1", …(최대 10개)], lang:"ko", repeat:2, gap:10}. 앱이 문장을 하나씩 번호와 함께 repeat 번 불러 주고 gap 초 기다렸다가 다음 문장으로 넘어갑니다. 학생은 칸 공책에 손글씨로 씁니다. 학년 수준에 맞는 받침·띄어쓰기·문장부호 연습 문장을 쓰세요. 본문에는 "잘 듣고 칸에 바르게 쓰세요." 같은 지시문만. 한 회차를 문제 하나로, 1회·2회… 처럼 여러 문제로 만드세요.
+- 받아쓰기(초등 국어·영어): type:"dictation", dictation:{sentences:["문장1", …(최대 10개)], lang:"ko", repeat:5, gap:3}. 앱이 문장을 하나씩 번호와 함께 repeat 번(사이에 gap 초 쉬고) 불러 주고, 학생이 다 쓰고 '다음' 을 누르면 다음 문장을 부릅니다. 학생은 칸 공책에 손글씨로 씁니다. 학년 수준에 맞는 받침·띄어쓰기·문장부호 연습 문장을 쓰세요. 본문에는 "잘 듣고 칸에 바르게 쓰세요." 같은 지시문만. 한 회차를 문제 하나로, 1회·2회… 처럼 여러 문제로 만드세요.
 - 서술형·논술: type:"essay", answer 에 모범 답안, rubric 에 채점 기준(항목별 배점), maxScore 에 배점(기본 10). 학생 답(타자·손글씨 노트)은 AI 가 채점합니다.
 - 채점 요청: 학생이 앱에서 받아쓰기·서술형을 제출하고 "AI 채점" 을 부탁하면 get_grading_requests 로 답안 그림(받아쓰기 칸 공책·노트)과 정답·채점 기준을 보고, submit_grade 로 점수·문장별 결과·피드백을 앱에 보내세요. 받아쓰기는 문장마다 맞춤법·띄어쓰기·받침·문장부호까지 정확히 같으면 맞음이고, 글씨를 알아볼 수 없으면 틀림으로 보고 note 에 적으세요. 점수는 (맞은 문장 수 / 문장 수) × 100 입니다. 피드백은 초등학생에게 다정하게, 틀린 낱말은 바른 글자로 알려 주세요.
 - 영어·국어 문제집에서는 학생이 단어를 눌러 뜻을 보고(영어는 해석·읽어 주기도) 할 수 있으니, 지문은 평범한 문장으로 쓰면 됩니다.
@@ -54,7 +54,7 @@ const ITEM_SCHEMA = {
     },
     dictation: {
       type: 'object', description: 'type 이 dictation 일 때: 불러 줄 문장 (한 회차에 최대 10개). 학생이 칸 공책에 손글씨로 받아쓰면 AI 가 채점',
-      properties: { sentences: { type: 'array', items: { type: 'string' }, description: '문장들 (최대 10개)' }, lang: { type: 'string', enum: ['ko', 'en'] }, repeat: { type: 'integer', description: '문장마다 읽어 주는 횟수 (1~3, 기본 2)' }, gap: { type: 'integer', description: '다음 문장까지 쓸 시간(초, 3~60, 기본 10)' } },
+      properties: { sentences: { type: 'array', items: { type: 'string' }, description: '문장들 (최대 10개)' }, lang: { type: 'string', enum: ['ko', 'en'] }, repeat: { type: 'integer', description: '문장마다 읽어 주는 횟수 (1~10, 기본 5)' }, gap: { type: 'integer', description: '다시 읽기 사이에 쉬는 시간(초, 1~20, 기본 3)' } },
       required: ['sentences'],
     },
     rubric: { type: 'string', description: '서술형·논술 채점 기준 (항목별 배점)' },

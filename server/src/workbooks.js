@@ -177,7 +177,7 @@ function normSpeak(x, fallback) {
   return { lang: LANGS.includes(v.lang) ? v.lang : (/[가-힣]/.test(text) ? 'ko' : 'en'), text, hide: !!v.hide, pass: pass > 0 && pass <= 1 ? pass : DEFAULT_PASS };
 }
 
-// 받아쓰기: 한 회차에 문장 10개까지. 문장마다 repeat 번 읽어 주고 gap 초 기다렸다가 다음 문장 (쓸 시간)
+// 받아쓰기: 한 회차에 문장 10개까지. 문장마다 repeat 번 읽어 주고(사이에 gap 초 쉼), 다 쓰고 '다음' 을 눌러야 다음 문장
 function normDictation(x, fallback) {
   const v = x && typeof x === 'object' && !Array.isArray(x) ? x : { sentences: x ?? fallback };
   let list = v.sentences ?? v.items ?? v.text ?? fallback ?? [];
@@ -187,7 +187,7 @@ function normDictation(x, fallback) {
   const num = (n, lo, hi, d) => (Number.isFinite(Number(n)) ? Math.max(lo, Math.min(hi, Math.trunc(Number(n)))) : d);
   return {
     lang: LANGS.includes(v.lang) ? v.lang : (sentences.some((s) => /[가-힣]/.test(s)) || !sentences.length ? 'ko' : 'en'),
-    sentences, repeat: num(v.repeat, 1, 3, 2), gap: num(v.gap, 3, 60, 10),
+    sentences, repeat: num(v.repeat, 1, 10, 5), gap: num(v.gap, 1, 20, 3),
   };
 }
 const normScore = (n, d) => (Number.isFinite(Number(n)) && Number(n) > 0 ? Math.min(1000, Math.round(Number(n) * 10) / 10) : d);

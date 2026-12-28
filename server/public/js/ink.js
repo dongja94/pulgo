@@ -144,7 +144,12 @@ export class InkCanvas {
   // ----- 입력 -----
   _bind() {
     const c = this.canvas;
+    // 손바닥 거부: 펜으로 쓰는 동안(그리고 막 뗀 직후) 닿은 손은 무시한다.
+    // 획은 시작한 포인터(pointerId)의 움직임·떼기로만 이어지고 끝난다 (손바닥을 떼도 펜 획이 끊기지 않게)
     let panY = null;
+    let panId = null;
+    let penAt = 0; // 펜이 마지막으로 닿아 있던 시각
+    const palmTime = () => Date.now() - penAt < 800;
     const pt = (e) => {
       const r = c.getBoundingClientRect();
       return [(e.clientX - r.left) / this.scale, (e.clientY - r.top) / this.scale];
@@ -152,23 +157,37 @@ export class InkCanvas {
     c.addEventListener('pointerdown', (e) => {
       if (this.readOnly || this.replaying) return;
       if (e.pointerType === 'pen' && !this.sawPen) { this.sawPen = true; if (localStorage.getItem('pulgo.penOnly') === null) this.setPenOnly(true); }
-      if (e.pointerType === 'touch' && this.penOnly) { panY = e.clientY; return; } // 손가락은 스크롤
+      if (e.pointerType === 'touch') {
+        if ((this.cur && this.curPen) || palmTime()) return; // 펜으로 쓰는 중에 닿은 손바닥
+        if (this.penOnly) { if (panId === null) { panId = e.pointerId; panY = e.clientY; } return; } // 손가락은 스크롤
+        if (this.cur) return; // 이미 다른 손가락으로 쓰는 중
+      }
+      if (e.pointerType === 'pen') {
+        penAt = Date.now();
+        panId = null; panY = null; // 손바닥이 먼저 닿아 스크롤하던 것은 멈춘다
+        if (this.cur && !this.curPen && !this.cur.erase) this.cur = null; // 손바닥으로 그려지던 획은 버린다
+        if (this.cur) return;
+      }
       if (e.button === 2 || e.button === 5 || (e.buttons & 32)) this._tmpEraser = true; // S펜 버튼·지우개 끝
       e.preventDefault();
       c.setPointerCapture(e.pointerId);
       const [x, y] = pt(e);
+      this.curPid = e.pointerId; // 이 획을 이어 갈 포인터
+      this.curPen = e.pointerType === 'pen';
       if (this.tool === 'eraser' || this._tmpEraser) { this.cur = { erase: true, last: [x, y] }; this._eraseAt(x, y); return; }
       const hl = this.tool === 'hl';
       this.cur = { id: rid(), c: hl ? this._hlColor() : this.color, w: hl ? this.width * 6 : this.width, h: hl, s: Date.now(), p: [[r1(x), r1(y), r2(e.pointerType === 'pen' ? e.pressure || 0.5 : 0.5), 0]] };
     });
     c.addEventListener('pointermove', (e) => {
-      if (panY !== null && e.pointerType === 'touch') {
+      if (e.pointerType === 'pen') penAt = Date.now();
+      if (e.pointerId === panId) {
+        if ((this.cur && this.curPen) || palmTime()) { panY = e.clientY; return; }
         const sc = this._scroller();
         if (sc) sc.scrollTop -= e.clientY - panY;
         panY = e.clientY;
         return;
       }
-      if (!this.cur) return;
+      if (!this.cur || !this._mine(e)) return;
       e.preventDefault();
       const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
       for (const ev of evs.length ? evs : [e]) {
@@ -181,8 +200,9 @@ export class InkCanvas {
       }
     });
     const end = (e) => {
-      if (panY !== null && e.pointerType === 'touch') { panY = null; return; }
-      if (!this.cur) return;
+      if (e.pointerType === 'pen') penAt = Date.now();
+      if (e.pointerId === panId) { panId = null; panY = null; return; }
+      if (!this.cur || !this._mine(e)) return;
       const s = this.cur;
       this.cur = null;
       this._tmpEraser = false;
@@ -203,6 +223,8 @@ export class InkCanvas {
     c.addEventListener('pointercancel', end);
     c.addEventListener('contextmenu', (e) => e.preventDefault());
   }
+
+  _mine(e) { return this.curPid === e.pointerId; }
 
   _scroller() {
     let el = this.wrap;
