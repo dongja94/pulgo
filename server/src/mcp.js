@@ -380,7 +380,7 @@ export function mcpRoutes({ oauth }) {
       inputSchema: { type: 'object', properties: {} },
       annotations: { title: '스터디 기록 목록', readOnlyHint: true },
       run(auth) {
-        const rooms = roomq.myRooms.all(auth.user.id);
+        const rooms = roomq.myRooms.all(auth.user.id).filter((r) => r.my_status === 'active');
         if (!rooms.length) return '참가한 스터디방이 없습니다.';
         const out = [];
         for (const r of rooms.slice(0, 20)) {

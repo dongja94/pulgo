@@ -1,6 +1,6 @@
 // 그룹스터디방: 같은 문제를 함께 보고(진행자 따라가기), 공유 판서, 정답 제출 소식, 대화, 음성·영상통화.
 // 모인 시간은 세션으로 기록되어 나중에 재생·정리할 수 있다.
-import { get, post, put, del, bus, session, whenConnected } from './api.js';
+import { get, post, put, del, patch, bus, session, whenConnected } from './api.js';
 import { h, clear, toast, modal, ask, fmtTime, fmtDur, copyText, confirmBox } from './util.js';
 import { md, mdEl, mdInline } from './md.js';
 import { InkCanvas, inkToolbar } from './ink.js';
@@ -11,53 +11,79 @@ import { flatten, itemIcon } from './study.js';
 import { msgEl } from './people.js';
 
 // ---------- 방 목록 ----------
+const JOIN_LABEL = { open: '링크로 바로 참가', password: '비밀번호를 입력하면 참가', approval: '방장이 승인하면 참가' };
 export async function viewRooms(el) {
   const r = await get('/api/rooms');
   const code = h('input', { placeholder: '초대 링크 또는 코드' });
   el.append(h('div', { class: 'page-head' }, h('h1', { text: '👥 그룹스터디' }),
-    h('p', { class: 'muted', text: '친구들과 같은 문제를 보면서 함께 풀고, 판서하고, 통화해요. 함께 공부한 과정은 기록되어 나중에 다시 볼 수 있어요.' })),
+    h('p', { class: 'muted', text: '문제집을 하나 골라 그룹스터디를 열면, 참가한 친구들은 그 문제집을 공유받아 함께 풀 수 있어요. 같은 문제를 보며 판서하고 통화하고, 함께 공부한 과정은 기록으로 남아요.' })),
   h('div', { class: 'row wrap' },
-    h('button', { class: 'btn primary', text: '＋ 스터디방 만들기', onclick: createRoomDialog }),
+    h('button', { class: 'btn primary', text: '＋ 그룹스터디 만들기', onclick: () => createRoomDialog() }),
     code, h('button', { class: 'btn', text: '참가', onclick: () => {
       const m = /([a-z0-9]{6,16})\s*$/.exec(code.value.trim());
-      if (m) go(`#/room/${m[1]}`); else toast('코드를 확인하세요');
+      if (m) go(`#/room/${m[1]}`); else toast('초대 링크나 코드를 확인하세요');
     } })));
   const list = h('div', { class: 'wb-grid' });
-  if (!r.rooms.length) list.append(h('div', { class: 'empty', text: '아직 참가한 스터디방이 없습니다. 문제집 화면에서 "스터디방 만들기" 를 누르거나, 친구에게 받은 초대 링크를 여세요.' }));
+  if (!r.rooms.length) list.append(h('div', { class: 'empty', text: '아직 참가한 그룹스터디가 없습니다. "그룹스터디 만들기" 를 누르거나, 친구에게 받은 초대 링크를 여세요.' }));
   for (const x of r.rooms) {
     list.append(h('a', { class: 'wb-card', href: `#/room/${x.code}` },
       h('div', { class: 'wb-cover', text: x.cover || '👥' }),
       h('div', { class: 'wb-info' }, h('strong', { class: 'wb-title', text: x.title }),
         h('span', { class: 'muted small', text: `📘 ${x.workbookTitle}` }),
-        h('span', { class: 'muted small', text: `멤버 ${x.memberCount} · 기록 ${x.sessionCount || 0}` }),
+        x.myStatus === 'pending' ? h('span', { class: 'badge', text: '⏳ 방장 승인 대기 중' })
+          : h('span', { class: 'muted small', text: `${x.isOwner ? '👑 내가 방장 · ' : ''}참가자 ${x.memberCount} · 기록 ${x.sessionCount || 0}` }),
+        x.pendingCount ? h('span', { class: 'badge live', text: `🙋 참가 신청 ${x.pendingCount}` }) : null,
         x.live ? h('span', { class: 'badge live', text: `🔴 지금 ${x.online.join(', ')}` }) : h('span', { class: 'muted small', text: fmtTime(x.updatedAt) }))));
   }
   el.append(list);
 }
 
-async function createRoomDialog() {
-  const [mine, shared] = await Promise.all([get('/api/workbooks?scope=mine'), get('/api/workbooks?scope=shared')]);
-  const all = [...mine.workbooks, ...shared.workbooks];
+// 참가 방식 고르기 (만들기·설정 공용)
+function joinFields(cur = 'open', hasPw = false) {
+  const mode = h('select', {}, Object.entries(JOIN_LABEL).map(([v, l]) => h('option', { value: v, text: l, selected: v === cur })));
+  const pw = h('input', { type: 'text', autocomplete: 'off', placeholder: hasPw ? '바꾸려면 새 비밀번호 (그대로 두려면 비워 두기)' : '참가 비밀번호 (4자 이상)' });
+  const pwRow = h('label', { class: 'field' }, '참가 비밀번호', pw);
+  const sync = () => { pwRow.hidden = mode.value !== 'password'; };
+  mode.onchange = sync; sync();
+  return { el: h('div', {}, h('label', { class: 'field' }, '참가 방식 (초대 링크를 받은 사람이)', mode), pwRow), get value() { return { joinMode: mode.value, password: pw.value || undefined }; } };
+}
+
+export async function createRoomDialog(preselect) {
+  const [mine, store] = await Promise.all([get('/api/workbooks?scope=mine'), get('/api/workbooks?scope=store')]);
+  // 내가 만든 문제집 + 전체 공개 문제집으로 만든다 (공유받은 문제집은 만든 사람만 퍼뜨릴 수 있다)
+  const pub = store.workbooks.filter((w) => !w.mine && w.visibility === 'public');
+  const all = [...mine.workbooks, ...pub];
   if (!all.length) { toast('문제집이 먼저 있어야 합니다'); return; }
-  const sel = h('select', {}, all.map((w) => h('option', { value: w.id, text: `${w.cover} ${w.title}` })));
-  const title = h('input', { placeholder: '방 이름 (선택)' });
-  modal('스터디방 만들기', h('div', {}, h('label', { class: 'field' }, '함께 풀 문제집', sel), h('label', { class: 'field' }, '방 이름', title),
-    h('p', { class: 'muted small', text: '방에 참가한 친구는 이 문제집을 볼 수 있게 됩니다.' })), [
+  const opt = (w) => h('option', { value: w.id, text: `${w.cover} ${w.title}`, selected: w.id === Number(preselect) });
+  const sel = h('select', {}, mine.workbooks.length ? h('optgroup', { label: '내가 만든 문제집' }, mine.workbooks.map(opt)) : null,
+    pub.length ? h('optgroup', { label: '전체 공개 문제집' }, pub.map(opt)) : null);
+  const title = h('input', { placeholder: '방 이름 (비워 두면 "문제집 이름 스터디")' });
+  const desc = h('textarea', { rows: 2, placeholder: '소개 (선택) 예: 매주 토요일 10시, 한 단원씩' });
+  const join = joinFields();
+  modal('👥 그룹스터디 만들기', h('div', {}, h('label', { class: 'field' }, '함께 풀 문제집', sel), h('label', { class: 'field' }, '방 이름', title),
+    h('label', { class: 'field' }, '소개', desc), join.el,
+    h('p', { class: 'muted small', text: '참가한 사람은 이 문제집을 공유받아 풀 수 있어요. 나가거나 내보내지면 공유도 끝나요.' })), [
     { label: '취소' },
-    { label: '만들기', kind: 'primary', onClick: async () => { const r = await post('/api/rooms', { workbookId: Number(sel.value), title: title.value }); go(`#/room/${r.room.code}`); } },
+    { label: '만들기', kind: 'primary', onClick: async () => {
+      const r = await post('/api/rooms', { workbookId: Number(sel.value), title: title.value, description: desc.value, ...join.value });
+      go(`#/room/${r.room.code}`);
+      setTimeout(() => inviteDialog(r.room), 600);
+    } },
   ]);
+}
+
+function inviteDialog(info) {
+  const url = `${location.origin}/r/${info.code}`;
+  modal('🔗 친구 초대', h('div', {}, h('p', { text: `이 링크를 받은 친구가 풀고에 로그인해서 열면 참가할 수 있어요. 참가 방식: ${JOIN_LABEL[info.joinMode] || JOIN_LABEL.open}` }),
+    h('div', { class: 'copy-row' }, h('code', { text: url }), h('button', { class: 'btn small', text: '복사', onclick: () => { copyText(url); toast('복사했어요'); } })),
+    h('p', { class: 'muted small', text: `초대 코드: ${info.code}` }),
+    navigator.share ? h('button', { class: 'btn', text: '공유하기', onclick: () => navigator.share({ title: info.title, text: `풀고 그룹스터디 "${info.title}" 에 들어와!`, url }) }) : null));
 }
 
 // ---------- 스터디방 ----------
 export async function viewRoom(el, { code }) {
   let info = (await get(`/api/rooms/${code}`)).room;
-  if (!info.isMember) {
-    el.append(h('div', { class: 'join-card' },
-      h('div', { class: 'wb-cover big', text: info.cover || '👥' }), h('h1', { text: info.title }),
-      h('p', { text: `📘 ${info.workbookTitle} · 방장 ${info.ownerName} · 멤버 ${info.memberCount}` }),
-      h('button', { class: 'btn primary big', text: '스터디방 참가하기', onclick: async () => { await post(`/api/rooms/${code}/join`); go(`#/room/${code}`); } })));
-    return;
-  }
+  if (!info.isMember) { joinCard(el, info, code); return; }
   el.classList.add('full');
   const clientId = await whenConnected();
   let st = await post(`/api/rooms/${code}/enter`, { clientId });
@@ -191,24 +217,9 @@ export async function viewRoom(el, { code }) {
     await post(`/api/chats/${info.chatId}/messages`, { text: t });
   }
 
-  function invite() {
-    const url = `${location.origin}/r/${code}`;
-    modal('🔗 친구 초대', h('div', {}, h('p', { text: '이 링크를 받은 친구는 풀고에 로그인해서 바로 참가할 수 있어요.' }),
-      h('div', { class: 'copy-row' }, h('code', { text: url }), h('button', { class: 'btn small', text: '복사', onclick: () => { copyText(url); toast('복사했어요'); } })),
-      navigator.share ? h('button', { class: 'btn', text: '공유하기', onclick: () => navigator.share({ title: info.title, text: `풀고 스터디방 "${info.title}" 에 들어와!`, url }) }) : null));
-  }
+  function invite() { inviteDialog(info); }
 
-  function roomMenu() {
-    modal('스터디방', h('div', { class: 'col' },
-      h('p', { class: 'muted', text: `멤버: ${(info.members || []).map((m) => m.name || m.username).join(', ')}` }),
-      h('button', { class: 'btn', text: '📘 문제집 화면으로', onclick: () => go(`#/w/${wb.id}`) }),
-      h('button', { class: 'btn', text: '💬 대화방 전체 보기', onclick: () => go(`#/chats/${info.chatId}`) }),
-      info.isOwner ? h('button', { class: 'btn danger', text: '스터디방 지우기', onclick: async () => {
-        if (await confirmBox('스터디방 지우기', '방과 대화, 기록이 모두 지워집니다.', '지우기')) { await del(`/api/rooms/${code}`); go('#/rooms'); }
-      } }) : h('button', { class: 'btn danger', text: '스터디방 나가기', onclick: async () => {
-        if (await confirmBox('나가기', '이 스터디방에서 나갈까요?', '나가기')) { await post(`/api/rooms/${code}/leave`); go('#/rooms'); }
-      } })), [{ label: '닫기' }]);
-  }
+  function roomMenu() { manageDialog(code, info, wb); }
 
   // ----- 실시간 -----
   offs.push(bus.on('room-event', (e) => {
@@ -232,7 +243,8 @@ export async function viewRoom(el, { code }) {
       case 'clear': boards.set(d.itemId, []); if (d.itemId === itemId) ink.clearRemote(); break;
       case 'answer': addFeed({ name: e.from?.name || d.name, answer: d.answer, correct: d.correct, itemId: d.itemId }); break;
       case 'comment': toast(`💬 ${d.name}: ${d.text}`); break;
-      case 'closed': toast('스터디방이 지워졌습니다'); go('#/rooms'); break;
+      case 'closed': toast('그룹스터디가 지워졌습니다'); go('#/rooms'); break;
+      case 'kicked': toast('그룹스터디에서 내보내졌습니다'); go('#/rooms'); break;
       default: break;
     }
   }));
@@ -412,3 +424,86 @@ export async function viewSession(el, { id }) {
 }
 
 export { md };
+
+// ---------- 초대 링크로 들어온 사람: 참가 방식대로 참가 ----------
+function joinCard(el, info, code) {
+  const pw = h('input', { type: 'password', placeholder: '참가 비밀번호', autocomplete: 'off' });
+  const err = h('p', { class: 'error' });
+  const pending = info.myStatus === 'pending';
+  const btn = h('button', { class: 'btn primary big', text: info.joinMode === 'approval' ? '🙋 참가 신청' : '그룹스터디 참가하기' });
+  const card = h('div', { class: 'join-card' },
+    h('div', { class: 'wb-cover big', text: info.cover || '👥' }), h('h1', { text: info.title }),
+    h('p', { text: `📘 ${info.workbookTitle} · 방장 ${info.ownerName} · 참가자 ${info.memberCount}` }),
+    info.description ? h('p', { class: 'muted', text: info.description }) : null,
+    h('p', { class: 'muted small', text: `참가 방식: ${JOIN_LABEL[info.joinMode] || JOIN_LABEL.open} · 참가하면 이 문제집을 공유받아 함께 풀 수 있어요` }));
+  const waiting = () => {
+    clear(card).append(h('div', { class: 'wb-cover big', text: '⏳' }), h('h1', { text: info.title }),
+      h('p', { text: '참가 신청을 보냈어요. 방장이 승인하면 들어갈 수 있어요.' }),
+      h('a', { class: 'btn', href: '#/rooms', text: '그룹스터디 목록으로' }));
+    // 승인되면 바로 들어간다
+    const off = bus.on('room-approved', (d) => { if (d.code === code) { off(); toast('🎉 참가가 승인됐어요'); go(`#/room/${code}`); } });
+  };
+  if (pending && info.joinMode !== 'password') { el.append(card); waiting(); return; }
+  btn.onclick = async () => {
+    err.textContent = '';
+    btn.disabled = true;
+    try {
+      const r = await post(`/api/rooms/${code}/join`, { password: pw.value });
+      if (r.status === 'pending') waiting();
+      else { toast('들어왔어요! 문제집은 스토어의 "나에게 공유됨" 에서 내 문제집으로 받을 수도 있어요', { ms: 5000 }); go(`#/room/${code}`); }
+    } catch (e) { err.textContent = e.message; }
+    btn.disabled = false;
+  };
+  card.append(info.joinMode === 'password' ? pw : null, err, btn);
+  el.append(card);
+}
+
+// ---------- 방 관리: 참가자·참가 신청·설정·나가기 ----------
+async function manageDialog(code, info, wb) {
+  const r = (await get(`/api/rooms/${code}`)).room;
+  const body = h('div', { class: 'col' });
+  const { close } = modal('👥 그룹스터디', body, [{ label: '닫기' }]);
+  const draw = (members, pending) => {
+    clear(body);
+    body.append(h('p', { class: 'muted small', text: `참가 방식: ${JOIN_LABEL[r.joinMode] || JOIN_LABEL.open}` }));
+    if (r.isOwner && pending?.length) {
+      body.append(h('h3', { text: `🙋 참가 신청 ${pending.length}` }));
+      for (const u of pending) {
+        body.append(h('div', { class: 'row' }, h('span', { class: 'grow', text: `${u.name || u.username} (@${u.username})` }),
+          h('button', { class: 'btn small primary', text: '승인', onclick: async () => { const x = await post(`/api/rooms/${code}/members/${u.id}`); toast('승인했어요'); draw(x.members, x.pending); } }),
+          h('button', { class: 'btn small', text: '거절', onclick: async () => { const x = await del(`/api/rooms/${code}/members/${u.id}`); draw(x.members, x.pending); } })));
+      }
+    }
+    body.append(h('h3', { text: `참가자 ${members.length}` }));
+    for (const u of members) {
+      const owner = u.username === r.owner;
+      body.append(h('div', { class: 'row' }, h('span', { class: 'grow', text: `${owner ? '👑 ' : ''}${u.name || u.username} (@${u.username})` }),
+        r.isOwner && !owner ? h('button', { class: 'btn small danger', text: '내보내기', onclick: async () => {
+          if (!(await confirmBox('내보내기', `${u.name || u.username} 님을 내보낼까요? 이 문제집 공유도 끝납니다.`, '내보내기'))) return;
+          const x = await del(`/api/rooms/${code}/members/${u.id}`); draw(x.members, x.pending);
+        } }) : null));
+    }
+    body.append(h('div', { class: 'row wrap' },
+      h('button', { class: 'btn', text: '🔗 초대 링크', onclick: () => inviteDialog(r) }),
+      h('button', { class: 'btn', text: '📘 문제집 화면으로', onclick: () => { close(); go(`#/w/${wb.id}`); } }),
+      h('button', { class: 'btn', text: '💬 대화방 전체 보기', onclick: () => { close(); go(`#/chats/${info.chatId}`); } }),
+      r.isOwner ? h('button', { class: 'btn', text: '⚙ 설정', onclick: () => { close(); settingsDialog(code, r, info); } }) : null,
+      r.isOwner ? h('button', { class: 'btn danger', text: '그룹스터디 지우기', onclick: async () => {
+        if (await confirmBox('그룹스터디 지우기', '방과 대화, 기록이 모두 지워지고 참가자에게 주던 문제집 공유도 끝납니다.', '지우기')) { await del(`/api/rooms/${code}`); go('#/rooms'); }
+      } }) : h('button', { class: 'btn danger', text: '그룹스터디 나가기', onclick: async () => {
+        if (await confirmBox('나가기', '이 그룹스터디에서 나갈까요? 이 문제집 공유도 끝납니다.', '나가기')) { await del(`/api/rooms/${code}/members/${state.me.id}`); go('#/rooms'); }
+      } })));
+  };
+  draw(r.members || [], r.pending || []);
+}
+
+function settingsDialog(code, r, info) {
+  const title = h('input', { value: r.title });
+  const desc = h('textarea', { rows: 2, value: r.description || '' });
+  desc.value = r.description || '';
+  const join = joinFields(r.joinMode, r.joinMode === 'password');
+  modal('⚙ 그룹스터디 설정', h('div', {}, h('label', { class: 'field' }, '방 이름', title), h('label', { class: 'field' }, '소개', desc), join.el), [
+    { label: '취소' },
+    { label: '저장', kind: 'primary', onClick: async () => { const x = await patch(`/api/rooms/${code}`, { title: title.value, description: desc.value, ...join.value }); Object.assign(info, { title: x.room.title, description: x.room.description, joinMode: x.room.joinMode }); toast('저장했어요'); } },
+  ]);
+}

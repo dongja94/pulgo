@@ -1,6 +1,6 @@
 // 그룹스터디방: 문제집 하나를 같이 보며 화면(항목) 이동·판서·정답 제출·채팅·통화를 함께 한다.
 // 모인 시간마다 세션으로 기록되어(session_events) 나중에 다시 보고 정리할 수 있다.
-import { db, now, newCode, tx } from './db.js';
+import { db, now, newCode, tx, hashPassword, verifyPassword } from './db.js';
 import { fail, clean, int } from './http.js';
 import { live } from './live.js';
 import { readableWb, setCommentHook, wbq } from './workbooks.js';
@@ -8,23 +8,29 @@ import { createChat, addChatMember, dropChatMember, postMessage, spaceCheck, hoo
 
 const q = {
   room: db.prepare(`SELECT r.*, w.title AS workbook_title, w.cover, u.username AS owner, u.name AS owner_name,
-      (SELECT COUNT(*) FROM room_members m WHERE m.room_id = r.id) AS member_count
+      (SELECT COUNT(*) FROM room_members m WHERE m.room_id = r.id AND m.status = 'active') AS member_count,
+      (SELECT COUNT(*) FROM room_members m WHERE m.room_id = r.id AND m.status = 'pending') AS pending_count
     FROM rooms r JOIN workbooks w ON w.id = r.workbook_id JOIN users u ON u.id = r.owner_id WHERE r.code = ?`),
   roomById: db.prepare('SELECT * FROM rooms WHERE id = ?'),
   roomByChat: db.prepare('SELECT * FROM rooms WHERE chat_id = ?'),
   myRooms: db.prepare(`SELECT r.*, w.title AS workbook_title, w.cover, u.username AS owner, u.name AS owner_name,
-      (SELECT COUNT(*) FROM room_members m WHERE m.room_id = r.id) AS member_count,
-      (SELECT COUNT(*) FROM sessions s WHERE s.room_id = r.id) AS session_count
+      (SELECT COUNT(*) FROM room_members m WHERE m.room_id = r.id AND m.status = 'active') AS member_count,
+      (SELECT COUNT(*) FROM room_members m WHERE m.room_id = r.id AND m.status = 'pending') AS pending_count,
+      (SELECT COUNT(*) FROM sessions s WHERE s.room_id = r.id) AS session_count, me.status AS my_status
     FROM rooms r JOIN room_members me ON me.room_id = r.id AND me.user_id = ? JOIN workbooks w ON w.id = r.workbook_id JOIN users u ON u.id = r.owner_id
     ORDER BY r.updated_at DESC`),
-  insertRoom: db.prepare('INSERT INTO rooms (code, owner_id, workbook_id, chat_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'),
+  insertRoom: db.prepare('INSERT INTO rooms (code, owner_id, workbook_id, chat_id, title, description, join_mode, pw, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
+  updateRoom: db.prepare('UPDATE rooms SET title = ?, description = ?, join_mode = ?, pw = ?, updated_at = ? WHERE id = ?'),
   deleteRoom: db.prepare('DELETE FROM rooms WHERE id = ?'),
   deleteChat: db.prepare('DELETE FROM chats WHERE id = ?'),
   setItem: db.prepare('UPDATE rooms SET item_id = ?, updated_at = ? WHERE id = ?'),
   touch: db.prepare('UPDATE rooms SET updated_at = ? WHERE id = ?'),
-  member: db.prepare('SELECT 1 FROM room_members WHERE room_id = ? AND user_id = ?'),
-  members: db.prepare('SELECT u.id, u.username, u.name FROM room_members m JOIN users u ON u.id = m.user_id WHERE m.room_id = ? ORDER BY m.created_at'),
-  addMember: db.prepare('INSERT OR IGNORE INTO room_members (room_id, user_id, created_at) VALUES (?, ?, ?)'),
+  member: db.prepare("SELECT 1 FROM room_members WHERE room_id = ? AND user_id = ? AND status = 'active'"),
+  status: db.prepare('SELECT status FROM room_members WHERE room_id = ? AND user_id = ?'),
+  members: db.prepare("SELECT u.id, u.username, u.name FROM room_members m JOIN users u ON u.id = m.user_id WHERE m.room_id = ? AND m.status = 'active' ORDER BY m.created_at"),
+  pending: db.prepare("SELECT u.id, u.username, u.name FROM room_members m JOIN users u ON u.id = m.user_id WHERE m.room_id = ? AND m.status = 'pending' ORDER BY m.created_at"),
+  addMember: db.prepare("INSERT OR IGNORE INTO room_members (room_id, user_id, created_at, status) VALUES (?, ?, ?, 'active')"),
+  upsertMember: db.prepare('INSERT INTO room_members (room_id, user_id, created_at, status) VALUES (?, ?, ?, ?) ON CONFLICT (room_id, user_id) DO UPDATE SET status = excluded.status'),
   dropMember: db.prepare('DELETE FROM room_members WHERE room_id = ? AND user_id = ?'),
 
   insertSession: db.prepare('INSERT INTO sessions (room_id, started_at) VALUES (?, ?)'),
@@ -52,6 +58,8 @@ const roomOut = (r, uid) => {
     id: r.id, code: r.code, title: r.title, workbookId: r.workbook_id, workbookTitle: r.workbook_title, cover: r.cover,
     owner: r.owner, ownerName: r.owner_name || r.owner, isOwner: r.owner_id === uid, chatId: r.chat_id, itemId: r.item_id,
     memberCount: r.member_count, sessionCount: r.session_count, updatedAt: r.updated_at,
+    description: r.description || '', joinMode: r.join_mode || 'open', myStatus: r.owner_id === uid ? 'owner' : (r.my_status ?? q.status.get(r.id, uid)?.status ?? null),
+    pendingCount: r.owner_id === uid ? r.pending_count || 0 : undefined,
     online: l ? [...new Set([...l.clients.values()].map((c) => c.name))] : [],
     live: !!l,
   };
@@ -60,7 +68,9 @@ const roomOut = (r, uid) => {
 function memberRoom(auth, code) {
   const r = q.room.get(String(code || ''));
   if (!r) fail(404, '스터디방이 없습니다');
-  if (!q.member.get(r.id, auth.user.id)) fail(403, '스터디방 멤버가 아닙니다. 초대 링크로 참가하세요');
+  const st = q.status.get(r.id, auth.user.id)?.status;
+  if (st === 'pending') fail(403, '방장의 승인을 기다리는 중입니다');
+  if (st !== 'active') fail(403, '그룹스터디 참가자가 아닙니다. 초대 링크로 참가하세요');
   return r;
 }
 
@@ -161,17 +171,44 @@ export function saveSummary(sessionId, text, by) {
 }
 export function canSeeSession(auth, s) { return !!q.member.get(s.room_id, auth.user.id); }
 
+const JOIN_MODES = ['open', 'password', 'approval'];
+const joinFails = new Map(); // 참가 비밀번호 실패 제한: 사용자·방마다 15분에 10번
+
+function joinOpts(b, x) {
+  const mode = JOIN_MODES.includes(b.joinMode) ? b.joinMode : (x?.join_mode || 'open');
+  let pw = mode === 'password' ? x?.pw || '' : '';
+  if (mode === 'password' && b.password) {
+    if (String(b.password).length < 4) fail(400, '참가 비밀번호는 4자 이상이어야 합니다');
+    pw = hashPassword(String(b.password));
+  }
+  if (mode === 'password' && !pw) fail(400, '참가 비밀번호를 정하세요 (4자 이상)');
+  return { mode, pw };
+}
+function ownerRoom(auth, code) {
+  const r = memberRoom(auth, code);
+  if (r.owner_id !== auth.user.id) fail(403, '방장만 할 수 있습니다');
+  return r;
+}
+function activate(x, user) {
+  q.upsertMember.run(x.id, user.id, now(), 'active');
+  addChatMember(x.chat_id, user.id);
+  postMessage(x.chat_id, null, 'system', `${user.name} 님이 그룹스터디에 들어왔습니다`);
+}
+
 export function roomRoutes(r) {
   r.get('/api/rooms', (c) => ({ rooms: q.myRooms.all(c.auth.user.id).map((x) => roomOut(x, c.auth.user.id)) }));
 
   r.post('/api/rooms', async (c) => {
     const b = await c.body();
     const w = readableWb(c.auth, b.workbookId);
+    // 내가 만든 문제집이나 전체 공개 문제집으로만 (공유받은 문제집을 남에게 퍼뜨리지 않게)
+    if (w.owner_id !== c.auth.user.id && w.visibility !== 'public' && !c.auth.user.isAdmin) fail(403, '그룹스터디는 내가 만든 문제집이나 전체 공개 문제집으로 만들 수 있어요');
     const title = clean(b.title, 80) || `${w.title} 스터디`;
+    const { mode, pw } = joinOpts(b, null);
     const code = newCode(8);
     const id = tx(() => {
       const chatId = createChat('room', title, [c.auth.user.id]);
-      const rid = Number(q.insertRoom.run(code, c.auth.user.id, w.id, chatId, title, now(), now()).lastInsertRowid);
+      const rid = Number(q.insertRoom.run(code, c.auth.user.id, w.id, chatId, title, clean(b.description, 500), mode, pw, now(), now()).lastInsertRowid);
       q.addMember.run(rid, c.auth.user.id, now());
       return rid;
     });
@@ -182,22 +219,80 @@ export function roomRoutes(r) {
     const x = q.room.get(String(c.p.code));
     if (!x) fail(404, '스터디방이 없습니다');
     const member = !!q.member.get(x.id, c.auth.user.id);
-    return { room: { ...roomOut(x, c.auth.user.id), isMember: member, members: member ? q.members.all(x.id) : undefined } };
+    const owner = x.owner_id === c.auth.user.id;
+    return { room: { ...roomOut(x, c.auth.user.id), isMember: member, members: member ? q.members.all(x.id) : undefined, pending: owner ? q.pending.all(x.id) : undefined } };
   });
 
-  // 초대 링크(코드)를 아는 사람은 참가할 수 있다
-  r.post('/api/rooms/:code/join', (c) => {
-    const x = q.room.get(String(c.p.code));
-    if (!x) fail(404, '스터디방이 없습니다');
-    if (!q.member.get(x.id, c.auth.user.id)) {
-      q.addMember.run(x.id, c.auth.user.id, now());
-      addChatMember(x.chat_id, c.auth.user.id);
-      postMessage(x.chat_id, null, 'system', `${c.auth.user.name} 님이 스터디방에 들어왔습니다`);
-    }
+  // 방장: 이름·소개·참가 방식·비밀번호 바꾸기
+  r.patch('/api/rooms/:code', async (c) => {
+    const x = ownerRoom(c.auth, c.p.code);
+    const b = await c.body();
+    const { mode, pw } = joinOpts(b, x);
+    q.updateRoom.run(b.title !== undefined ? clean(b.title, 80) || x.title : x.title, b.description !== undefined ? clean(b.description, 500) : x.description, mode, pw, now(), x.id);
     return { room: roomOut(q.room.get(x.code), c.auth.user.id) };
   });
 
-  r.post('/api/rooms/:code/leave', (c) => {
+  // 방장: 참가 신청 승인
+  r.post('/api/rooms/:code/members/:uid', (c) => {
+    const x = ownerRoom(c.auth, c.p.code);
+    const uid = int(c.p.uid);
+    if (q.status.get(x.id, uid)?.status !== 'pending') fail(404, '참가 신청이 없습니다');
+    const u = db.prepare('SELECT id, name, username FROM users WHERE id = ?').get(uid);
+    activate(x, u);
+    live.toUser(uid, 'room-approved', { code: x.code, title: x.title });
+    return { ok: true, pending: q.pending.all(x.id), members: q.members.all(x.id) };
+  });
+  // 나가기(본인) · 내보내기 / 신청 거절(방장)
+  r.del('/api/rooms/:code/members/:uid', (c) => {
+    const x = q.room.get(String(c.p.code));
+    if (!x) fail(404, '그룹스터디가 없습니다');
+    const uid = int(c.p.uid);
+    const self = uid === c.auth.user.id;
+    if (!self && x.owner_id !== c.auth.user.id) fail(403, '방장만 할 수 있습니다');
+    if (uid === x.owner_id) fail(400, '방장은 나갈 수 없습니다. 방을 지우세요');
+    const st = q.status.get(x.id, uid)?.status;
+    if (!st) return { ok: true };
+    const u = db.prepare('SELECT id, name, username FROM users WHERE id = ?').get(uid);
+    q.dropMember.run(x.id, uid);
+    if (st === 'active') {
+      dropChatMember(x.chat_id, uid);
+      postMessage(x.chat_id, null, 'system', `${u?.name || '누군가'} 님이 ${self ? '나갔습니다' : '내보내졌습니다'}`);
+      const l = lives.get(x.id);
+      if (l) for (const [cid, cl] of [...l.clients]) if (cl.userId === uid) { live.toClient(cid, 'room-event', { roomId: x.id, type: 'kicked', data: {} }); exitRoom(x.id, cid); }
+    }
+    if (!self) live.toUser(uid, 'room-removed', { code: x.code, title: x.title, pending: st === 'pending' });
+    return { ok: true, pending: x.owner_id === c.auth.user.id ? q.pending.all(x.id) : undefined, members: q.members.all(x.id) };
+  });
+
+  // 초대 링크(코드)를 아는 사람이 방의 참가 방식대로 들어온다: open 바로 / password 비밀번호 / approval 방장 승인
+  r.post('/api/rooms/:code/join', async (c) => {
+    const x = q.room.get(String(c.p.code));
+    if (!x) fail(404, '그룹스터디가 없습니다. 링크를 확인하세요');
+    const uid = c.auth.user.id;
+    const st = x.owner_id === uid ? 'active' : q.status.get(x.id, uid)?.status;
+    if (st === 'active') return { status: 'active', room: roomOut(q.room.get(x.code), uid) };
+    const b = await c.body();
+    let status = 'active';
+    if (x.join_mode === 'password') {
+      const key = `${x.id}:${uid}`;
+      const f = joinFails.get(key);
+      if (f && f.count >= 10 && f.until > Date.now()) fail(429, '비밀번호를 너무 많이 틀렸습니다. 15분 뒤에 다시 해 보세요');
+      if (!verifyPassword(String(b.password || ''), x.pw || '')) {
+        const n = f && f.until > Date.now() ? f.count + 1 : 1;
+        joinFails.set(key, { count: n, until: Date.now() + 15 * 60_000 });
+        fail(403, '참가 비밀번호가 맞지 않습니다');
+      }
+      joinFails.delete(key);
+    } else if (x.join_mode === 'approval') status = 'pending';
+    if (status === 'active') activate(x, c.auth.user);
+    else if (st !== 'pending') {
+      q.upsertMember.run(x.id, uid, now(), 'pending');
+      live.toUser(x.owner_id, 'room-request', { code: x.code, title: x.title, name: c.auth.user.name });
+    }
+    return { status, room: roomOut(q.room.get(x.code), uid) };
+  });
+
+  r.post('/api/rooms/:code/leave', (c) => { // 예전 앱용
     const x = memberRoom(c.auth, c.p.code);
     if (x.owner_id === c.auth.user.id) fail(400, '방장은 나갈 수 없습니다. 방을 지우세요');
     q.dropMember.run(x.id, c.auth.user.id);

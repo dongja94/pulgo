@@ -22,19 +22,22 @@ const q = {
   shared: db.prepare(`SELECT ${WB_COLS} FROM workbooks w JOIN users u ON u.id = w.owner_id
     WHERE w.owner_id != :u AND (
       (w.visibility = 'users' AND EXISTS (SELECT 1 FROM workbook_shares s WHERE s.workbook_id = w.id AND s.user_id = :u))
-      OR EXISTS (SELECT 1 FROM rooms r JOIN room_members m ON m.room_id = r.id WHERE r.workbook_id = w.id AND m.user_id = :u))
+      OR EXISTS (SELECT 1 FROM rooms r JOIN room_members m ON m.room_id = r.id WHERE r.workbook_id = w.id AND m.user_id = :u AND m.status = 'active'))
     ORDER BY w.updated_at DESC`),
   // 받은 문제집: 받기(library) 한 것 중 아직 볼 수 있는 것. 최근에 푼 순
   library: db.prepare(`SELECT ${WB_COLS} FROM library l JOIN workbooks w ON w.id = l.workbook_id JOIN users u ON u.id = w.owner_id
     WHERE l.user_id = :u AND w.owner_id != :u AND (w.visibility = 'public'
       OR (w.visibility = 'users' AND EXISTS (SELECT 1 FROM workbook_shares s WHERE s.workbook_id = w.id AND s.user_id = :u))
-      OR EXISTS (SELECT 1 FROM rooms r JOIN room_members m ON m.room_id = r.id WHERE r.workbook_id = w.id AND m.user_id = :u))
+      OR EXISTS (SELECT 1 FROM rooms r JOIN room_members m ON m.room_id = r.id WHERE r.workbook_id = w.id AND m.user_id = :u AND m.status = 'active'))
     ORDER BY COALESCE((SELECT p.updated_at FROM positions p WHERE p.user_id = :u AND p.workbook_id = w.id), l.created_at) DESC`),
   progress: db.prepare(`SELECT COUNT(DISTINCT a.item_id) AS tried, COUNT(DISTINCT CASE WHEN a.correct = 1 THEN a.item_id END) AS solved
     FROM attempts a JOIN items i ON i.id = a.item_id JOIN units n ON n.id = i.unit_id WHERE a.user_id = ? AND n.workbook_id = ?`),
+  // 스토어에 올린 내 문제집 (공유 또는 공개)
+  listed: db.prepare(`SELECT ${WB_COLS} FROM workbooks w JOIN users u ON u.id = w.owner_id WHERE w.owner_id = ? AND w.visibility != 'private' ORDER BY w.updated_at DESC`),
+  lastUsed: db.prepare('SELECT updated_at FROM positions WHERE user_id = ? AND workbook_id = ?'),
   publicList: db.prepare(`SELECT ${WB_COLS} FROM workbooks w JOIN users u ON u.id = w.owner_id WHERE w.visibility = 'public' ORDER BY w.updated_at DESC LIMIT 300`),
   isShared: db.prepare('SELECT 1 FROM workbook_shares WHERE workbook_id = ? AND user_id = ?'),
-  inRoom: db.prepare('SELECT 1 FROM rooms r JOIN room_members m ON m.room_id = r.id WHERE r.workbook_id = ? AND m.user_id = ? LIMIT 1'),
+  inRoom: db.prepare('SELECT 1 FROM rooms r JOIN room_members m ON m.room_id = r.id WHERE r.workbook_id = ? AND m.user_id = ? AND m.status = \'active\' LIMIT 1'),
   sharesOf: db.prepare('SELECT u.username, u.name, u.role FROM workbook_shares s JOIN users u ON u.id = s.user_id WHERE s.workbook_id = ? ORDER BY u.username'),
   clearShares: db.prepare('DELETE FROM workbook_shares WHERE workbook_id = ?'),
   addShare: db.prepare('INSERT OR IGNORE INTO workbook_shares (workbook_id, user_id) VALUES (?, ?)'),
@@ -358,6 +361,27 @@ function saveDataUrlPng(file, dataUrl) {
 }
 export { saveDataUrlPng };
 
+// 내 문제집 = 내가 만든 문제집 + 스토어에서 받은 문제집. 최근에 푼 순
+function shelfOf(auth) {
+  const uid = auth.user.id;
+  const list = [...q.mine.all(uid), ...q.library.all({ u: uid })];
+  const t = (w) => q.lastUsed.get(uid, w.id)?.updated_at || w.updated_at;
+  return list.map((w) => [t(w), w]).sort((a, b) => b[0] - a[0]).map(([, w]) => wbOut(w, auth));
+}
+// 문제집 스토어 = 내가 올린 것 + 나에게 공유된 것(그룹스터디 포함) + 전체 공개
+function storeOf(auth) {
+  const uid = auth.user.id;
+  const seen = new Map();
+  const add = (list, via) => { for (const w of list) if (!seen.has(w.id)) seen.set(w.id, { ...wbOut(w, auth), via }); };
+  add(q.listed.all(uid), 'mine');
+  for (const w of q.shared.all({ u: uid })) {
+    if (seen.has(w.id)) continue;
+    seen.set(w.id, { ...wbOut(w, auth), via: w.visibility === 'users' && q.isShared.get(w.id, uid) ? 'shared' : 'room' });
+  }
+  add(q.publicList.all(), 'public');
+  return [...seen.values()];
+}
+
 // ---------- REST ----------
 export function workbookRoutes(r) {
   r.get('/api/workbooks', (c) => {
@@ -368,6 +392,8 @@ export function workbookRoutes(r) {
     else if (!c.auth) fail(401, '로그인이 필요합니다');
     else if (scope === 'shared') list = q.shared.all({ u: uid });
     else if (scope === 'library') list = q.library.all({ u: uid });
+    else if (scope === 'shelf') return { workbooks: shelfOf(c.auth) };
+    else if (scope === 'store') return { workbooks: storeOf(c.auth) };
     else list = q.mine.all(uid);
     return { workbooks: list.map((w) => wbOut(w, c.auth)) };
   }, { optional: true });
@@ -415,7 +441,7 @@ export function workbookRoutes(r) {
 
   r.post('/api/workbooks/:id/library', (c) => {
     const w = readableWb(c.auth, c.p.id);
-    if (w.owner_id === c.auth.user.id) fail(400, '내 문제집은 이미 서재에 있어요');
+    if (w.owner_id === c.auth.user.id) fail(400, '내가 만든 문제집은 이미 내 문제집에 있어요');
     q.addLibrary.run(c.auth.user.id, w.id, now());
     return { ok: true };
   });

@@ -267,6 +267,15 @@ if (db.prepare('PRAGMA user_version').get().user_version < 1) {
   db.exec('PRAGMA user_version = 1');
 }
 
+// 그룹스터디 참가 방식 (ebookreader 독서토론과 같음): open 즉시 | password 비밀번호 | approval 방장 승인
+const hasCol = (t, c) => db.prepare(`PRAGMA table_info(${t})`).all().some((x) => x.name === c);
+if (!hasCol('rooms', 'join_mode')) {
+  db.exec(`ALTER TABLE rooms ADD COLUMN join_mode TEXT NOT NULL DEFAULT 'open';
+    ALTER TABLE rooms ADD COLUMN pw TEXT NOT NULL DEFAULT '';
+    ALTER TABLE rooms ADD COLUMN description TEXT NOT NULL DEFAULT '';`);
+}
+if (!hasCol('room_members', 'status')) db.exec("ALTER TABLE room_members ADD COLUMN status TEXT NOT NULL DEFAULT 'active'"); // active | pending
+
 // 설명에 풀이(solutions.code) 를 붙일 수 있게
 if (!db.prepare('PRAGMA table_info(explanations)').all().some((c) => c.name === 'solution')) {
   db.exec('ALTER TABLE explanations ADD COLUMN solution TEXT');

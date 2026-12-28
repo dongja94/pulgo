@@ -306,6 +306,54 @@ await step('서재: 공유받은 문제집을 받기 → 받은 문제집', asyn
   assert.equal((await api(A, 'GET', '/api/workbooks?scope=mine')).workbooks.find((w) => w.id === wb.id).progress.solved, 2);
 });
 
+await step('내 문제집·스토어 + 그룹스터디 참가 방식', async () => {
+  // 내 문제집 = 내가 만든 것 + 받은 것, 스토어 = 내가 올린 것 + 공유된 것 + 공개
+  await api(B, 'POST', `/api/workbooks/${wb.id}/library`);
+  const shelfB = (await api(B, 'GET', '/api/workbooks?scope=shelf')).workbooks;
+  assert.ok(shelfB.some((w) => w.id === wb.id && !w.mine));
+  const shelfA = (await api(A, 'GET', '/api/workbooks?scope=shelf')).workbooks;
+  assert.ok(shelfA.some((w) => w.id === wb.id && w.mine));
+  assert.equal((await api(B, 'GET', '/api/workbooks?scope=store')).workbooks.find((w) => w.id === wb.id).via, 'shared');
+  assert.equal((await api(A, 'GET', '/api/workbooks?scope=store')).workbooks.find((w) => w.id === wb.id).via, 'mine');
+  await api(B, 'DELETE', `/api/workbooks/${wb.id}/library`);
+
+  const C = (await api(null, 'POST', '/api/signup', { username: 'carol', password: 'secret12', name: '캐롤' })).token;
+  const cId = (await api(C, 'GET', '/api/me')).user.id;
+  // 공유받은 문제집으로는 그룹스터디를 못 만든다
+  await assert.rejects(api(B, 'POST', '/api/rooms', { workbookId: wb.id }));
+  await assert.rejects(api(A, 'POST', '/api/rooms', { workbookId: wb.id, joinMode: 'password', password: '12' })); // 너무 짧음
+  // 비밀번호 방
+  const pr = (await api(A, 'POST', '/api/rooms', { workbookId: wb.id, title: '비번방', joinMode: 'password', password: 'open-sesame' })).room;
+  assert.equal(pr.joinMode, 'password');
+  assert.equal((await api(C, 'GET', `/api/rooms/${pr.code}`)).room.isMember, false);
+  await assert.rejects(api(C, 'GET', `/api/workbooks/${wb.id}`)); // 아직 못 본다
+  await assert.rejects(api(C, 'POST', `/api/rooms/${pr.code}/join`, { password: 'wrong' }));
+  assert.equal((await api(C, 'POST', `/api/rooms/${pr.code}/join`, { password: 'open-sesame' })).status, 'active');
+  await api(C, 'GET', `/api/workbooks/${wb.id}`); // 참가하면 공유받는다
+  assert.equal((await api(C, 'GET', '/api/workbooks?scope=store')).workbooks.find((w) => w.id === wb.id).via, 'room');
+  // 내보내면 공유도 끝난다
+  await api(A, 'DELETE', `/api/rooms/${pr.code}/members/${cId}`);
+  await assert.rejects(api(C, 'GET', `/api/workbooks/${wb.id}`));
+  // 승인 방
+  const ar = (await api(A, 'POST', '/api/rooms', { workbookId: wb.id, title: '승인방', joinMode: 'approval' })).room;
+  assert.equal((await api(C, 'POST', `/api/rooms/${ar.code}/join`)).status, 'pending');
+  await assert.rejects(api(C, 'GET', `/api/workbooks/${wb.id}`));
+  await assert.rejects(api(C, 'POST', `/api/rooms/${ar.code}/enter`, { clientId: 'x' }));
+  const info = (await api(A, 'GET', `/api/rooms/${ar.code}`)).room;
+  assert.equal(info.pending.length, 1);
+  await assert.rejects(api(C, 'POST', `/api/rooms/${ar.code}/members/${cId}`)); // 방장만 승인
+  await api(A, 'POST', `/api/rooms/${ar.code}/members/${cId}`);
+  assert.equal((await api(C, 'GET', `/api/rooms/${ar.code}`)).room.isMember, true);
+  await api(C, 'GET', `/api/workbooks/${wb.id}`);
+  // 설정 바꾸기, 나가기
+  await assert.rejects(api(C, 'PATCH', `/api/rooms/${ar.code}`, { joinMode: 'open' }));
+  assert.equal((await api(A, 'PATCH', `/api/rooms/${ar.code}`, { joinMode: 'open' })).room.joinMode, 'open');
+  await api(C, 'DELETE', `/api/rooms/${ar.code}/members/${cId}`);
+  await assert.rejects(api(C, 'GET', `/api/workbooks/${wb.id}`));
+  await api(A, 'DELETE', `/api/rooms/${pr.code}`);
+  await api(A, 'DELETE', `/api/rooms/${ar.code}`);
+});
+
 await step('오답노트: 틀리면 모이고, 다시 맞히면 해결', async () => {
   let wn = (await api(A, 'GET', '/api/wrongnote')).items;
   let x = wn.find((i) => i.item.id === probChoice.id); // 앞에서 1 을 냈다가 2 로 맞혔다
