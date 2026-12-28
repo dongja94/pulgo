@@ -91,6 +91,12 @@ export const connectorPrompt = {
   session: (sid) => (aiCan('write')
     ? `[풀고] 그룹스터디 세션 ${sid} 를 정리해 줘. 풀고 커넥터의 get_study_session(session_id=${sid}) 으로 기록을 읽고, 함께 푼 문제·배운 개념·헷갈렸던 점·다음에 할 일을 마크다운으로 정리해서 save_session_summary 로 저장해 줘.`
     : `[풀고] 그룹스터디 세션 ${sid} 를 정리해 줘. 풀고 커넥터의 get_study_session(session_id=${sid}) 으로 기록을 읽고, 함께 푼 문제·배운 개념·헷갈렸던 점·다음에 할 일을 마크다운으로 정리해 줘.`),
+  // 받아쓰기·서술형 채점 부탁. 커넥터가 없으면 타자로 쓴 답만 글로 보낸다 (손글씨는 볼 수 없다)
+  grade: (attemptId, item, typed) => {
+    const what = item.type === 'dictation' ? '받아쓰기' : '서술형 답안';
+    if (!aiCan('connector')) return `[풀고] 아래 ${what}을 채점해 줘. ${item.maxScore || 10}점 만점으로 점수를 매기고, 잘한 점과 고칠 점을 알려 줘.\n\n${problemText(item)}${item.rubric ? `\n\n[채점 기준]\n${item.rubric}` : ''}\n\n[내 답]\n${typed}`;
+    return `[풀고] 내가 방금 낸 ${what}을 채점해 줘. 풀고 커넥터의 get_grading_requests(attempt_id=${attemptId}) 로 내 답안 그림과 정답${item.type === 'dictation' ? '' : '·채점 기준'}을 보고 ${item.type === 'dictation' ? '문장마다 맞춤법·띄어쓰기·받침·문장부호를 확인해서' : '채점 기준에 따라'} 점수를 매겨 줘.${aiCan('write') ? ` 결과는 submit_grade(attempt_id=${attemptId}) 로 풀고 앱에 보내 줘.` : ' 점수와 문장별 결과, 피드백을 이 대화창에 써 줘.'}`;
+  },
   review: (wbId) => (aiCan('write')
     ? `[풀고] 문제집 ${wbId} 에서 내가 틀린 문제들을 보고(get_attempts) 약한 개념을 설명해 주고, 복습용 비슷한 문제를 add_similar_problems 로 몇 개 넣어 줘.`
     : `[풀고] 문제집 ${wbId} 에서 내가 틀린 문제들을 보고(get_attempts) 약한 개념을 설명해 주고, 복습용 비슷한 문제를 몇 개 내 줘.`),
@@ -233,6 +239,67 @@ export async function makeProblemsWithApi({ source, n = 3, request = '' }) {
     } catch { /* 다시 시도 */ }
   }
   throw new Error('문제를 만들지 못했습니다. 다시 해 보세요');
+}
+
+// ---------- 채점 (받아쓰기·서술형/논술) ----------
+const GRADE_SCHEMA = {
+  type: 'object',
+  properties: {
+    score: { type: 'number' },
+    max_score: { type: 'number' },
+    feedback: { type: 'string' },
+    results: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: { n: { type: 'integer' }, ok: { type: 'boolean' }, written: { type: 'string' }, answer: { type: 'string' }, note: { type: 'string' } },
+        required: ['n', 'ok', 'written', 'answer', 'note'],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ['score', 'max_score', 'feedback', 'results'],
+  additionalProperties: false,
+};
+const GRADER = `당신은 초·중·고 학생의 답안을 채점하는 다정하고 꼼꼼한 선생님입니다. 한국어로 답합니다.
+- 받아쓰기: 그림은 학생의 칸 공책입니다. 줄 앞 숫자가 문장 번호입니다. 문장마다 학생이 쓴 글을 그대로 읽어 written 에 적고, 정답 문장(answer)과 맞춤법·띄어쓰기·받침·문장부호까지 정확히 같으면 ok=true 입니다. 알아볼 수 없는 글자는 틀림으로 보고 note 에 적습니다. 틀리면 note 에 어디가 틀렸는지 짧게("읽어요 → 일거요: 받침 ㄺ") 씁니다. score 는 맞은 문장 수 ÷ 문장 수 × 100, max_score 는 100.
+- 서술형·논술: 채점 기준(없으면 모범 답안의 핵심 내용)에 따라 배점 만점으로 점수를 매깁니다. results 는 빈 배열. feedback 에 잘한 점, 고칠 점, 더 좋은 답을 위한 한두 가지 조언을 마크다운으로 씁니다.
+- feedback 은 학생 눈높이에 맞게 칭찬으로 시작하고 짧게 씁니다.`;
+
+// item, answerText(정답·모범 답안), image(dataURL, 받아쓰기 칸 공책·노트), typed(타자로 쓴 답)
+export async function gradeWithApi({ item, answerText, image, typed }) {
+  const model = aiConf.model;
+  const content = [];
+  if (image) content.push({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: image.split(',')[1] } });
+  const lines = [problemText(item)];
+  if (item.type === 'dictation') {
+    lines.push(`[받아쓰기 정답 문장]\n${(item.dictation?.sentences || []).map((x, i) => `${i + 1}. ${x}`).join('\n')}`);
+    lines.push(image ? '(위 그림이 학생의 받아쓰기 칸 공책입니다)' : '(답안 그림이 없습니다)');
+  } else {
+    lines.push(`[배점] ${item.maxScore || 10}점`);
+    if (item.rubric) lines.push(`[채점 기준]\n${item.rubric}`);
+    if (answerText) lines.push(`[모범 답안]\n${answerText}`);
+    if (typed) lines.push(`[학생이 타자로 쓴 답]\n${typed}`);
+    if (image) lines.push('(위 그림은 학생이 손으로 쓴 답안·풀이 노트입니다)');
+  }
+  const body = withFallback(model, {
+    model, max_tokens: 8000, system: GRADER,
+    output_config: { effort: 'medium', format: { type: 'json_schema', schema: GRADE_SCHEMA } },
+    messages: [{ role: 'user', content: [...content, { type: 'text', text: lines.join('\n\n') }] }],
+  });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const res = await fetch(API, { method: 'POST', headers: headers(model), body: JSON.stringify(body) });
+    if (!res.ok) throw await apiError(res);
+    const msg = await res.json();
+    if (msg.stop_reason === 'schema_enforcement_failed') continue;
+    if (msg.stop_reason === 'refusal') throw new Error('Claude 가 이 답안은 채점하지 않았습니다');
+    const text = (msg.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
+    try {
+      const g = JSON.parse(text);
+      return { score: g.score, maxScore: g.max_score, feedback: g.feedback, results: g.results, author: `Claude (${model.replace(/^claude-/, '')})` };
+    } catch { /* 다시 시도 */ }
+  }
+  throw new Error('채점하지 못했습니다. 다시 해 보세요');
 }
 
 // 스터디 세션 정리

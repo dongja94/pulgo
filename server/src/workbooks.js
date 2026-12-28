@@ -12,7 +12,10 @@ import { compare, DEFAULT_PASS } from '../public/js/score.js';
 const VIS = ['private', 'users', 'public'];
 const KINDS = ['concept', 'problem'];
 const SECTIONS = ['main', 'test', 'extra'];
-const TYPES = ['choice', 'short', 'essay', 'speak']; // speak: 소리 내어 읽기 (발음 확인)
+// speak: 소리 내어 읽기 (발음 확인) · dictation: 받아쓰기 (불러 주는 문장을 칸에 손으로 쓰고 AI 가 채점) · essay: 서술형·논술 (AI 채점)
+const TYPES = ['choice', 'short', 'essay', 'speak', 'dictation'];
+const AI_GRADED = ['essay', 'dictation'];
+export const MAX_DICTATION = 10;
 const MAX_BODY = 30_000;
 
 const WB_COLS = 'w.*, u.username AS owner, u.name AS owner_name';
@@ -87,10 +90,16 @@ const q = {
   attempt: db.prepare(`SELECT a.*, i.title AS item_title, i.kind, n.workbook_id, n.title AS unit_title, w.title AS workbook_title
     FROM attempts a JOIN items i ON i.id = a.item_id JOIN units n ON n.id = i.unit_id JOIN workbooks w ON w.id = n.workbook_id WHERE a.id = ?`),
   attemptsOf: db.prepare(`SELECT a.id, a.item_id, a.answer, a.correct, a.duration_ms, a.room_id, a.created_at, length(a.strokes) > 2 AS has_strokes,
+      a.score, a.max_score, a.graded_by, a.graded_at, a.grade_requested_at, a.has_image,
       i.title AS item_title, i.section, n.workbook_id, n.title AS unit_title, w.title AS workbook_title
     FROM attempts a JOIN items i ON i.id = a.item_id JOIN units n ON n.id = i.unit_id JOIN workbooks w ON w.id = n.workbook_id
     WHERE a.user_id = :u AND (:w IS NULL OR n.workbook_id = :w) AND (:i IS NULL OR a.item_id = :i)
     ORDER BY a.id DESC LIMIT 300`),
+  setAttemptImage: db.prepare('UPDATE attempts SET has_image = 1 WHERE id = ?'),
+  requestGrade: db.prepare('UPDATE attempts SET grade_requested_at = ? WHERE id = ?'),
+  saveGrade: db.prepare(`UPDATE attempts SET score = ?, max_score = ?, feedback = ?, detail = ?, graded_by = ?, graded_at = ?, correct = ?, grade_requested_at = NULL WHERE id = ?`),
+  pendingGrades: db.prepare(`SELECT a.*, i.title AS item_title FROM attempts a JOIN items i ON i.id = a.item_id
+    WHERE a.user_id = ? AND a.grade_requested_at IS NOT NULL AND a.graded_at IS NULL ORDER BY a.grade_requested_at DESC LIMIT 10`),
   statsOf: db.prepare(`SELECT a.item_id, COUNT(*) AS tries, MAX(a.correct) AS ever,
       (SELECT correct FROM attempts b WHERE b.user_id = a.user_id AND b.item_id = a.item_id ORDER BY b.id DESC LIMIT 1) AS last
     FROM attempts a JOIN items i ON i.id = a.item_id JOIN units n ON n.id = i.unit_id
@@ -168,6 +177,21 @@ function normSpeak(x, fallback) {
   return { lang: LANGS.includes(v.lang) ? v.lang : (/[가-힣]/.test(text) ? 'ko' : 'en'), text, hide: !!v.hide, pass: pass > 0 && pass <= 1 ? pass : DEFAULT_PASS };
 }
 
+// 받아쓰기: 한 회차에 문장 10개까지. 문장마다 repeat 번 읽어 주고 gap 초 기다렸다가 다음 문장 (쓸 시간)
+function normDictation(x, fallback) {
+  const v = x && typeof x === 'object' && !Array.isArray(x) ? x : { sentences: x ?? fallback };
+  let list = v.sentences ?? v.items ?? v.text ?? fallback ?? [];
+  if (typeof list === 'string') list = list.split('\n');
+  if (!Array.isArray(list)) list = [];
+  const sentences = list.map((s) => String(s ?? '').replace(/^\s*\d+[.)]\s*/, '').replace(/\s+/g, ' ').trim().slice(0, 120)).filter(Boolean).slice(0, MAX_DICTATION);
+  const num = (n, lo, hi, d) => (Number.isFinite(Number(n)) ? Math.max(lo, Math.min(hi, Math.trunc(Number(n)))) : d);
+  return {
+    lang: LANGS.includes(v.lang) ? v.lang : (sentences.some((s) => /[가-힣]/.test(s)) || !sentences.length ? 'ko' : 'en'),
+    sentences, repeat: num(v.repeat, 1, 3, 2), gap: num(v.gap, 3, 60, 10),
+  };
+}
+const normScore = (n, d) => (Number.isFinite(Number(n)) && Number(n) > 0 ? Math.min(1000, Math.round(Number(n) * 10) / 10) : d);
+
 // AI·가져오기 입력을 저장 형식으로. 문제 필드는 item.data 안이나 item 바로 아래 둘 다 받는다
 export function normalizeItem(x = {}) {
   const kind = KINDS.includes(x.kind) ? x.kind : (x.choices || x.answer !== undefined || x.type ? 'problem' : 'concept');
@@ -179,8 +203,9 @@ export function normalizeItem(x = {}) {
   if (listen) out.data.listen = listen;
   if (kind === 'problem') {
     const choices = Array.isArray(src.choices) ? src.choices.map((c) => String(c).slice(0, 2000)).slice(0, 10) : [];
-    const type = TYPES.includes(src.type) ? src.type : src.speak ? 'speak' : (choices.length ? 'choice' : 'short');
+    const type = TYPES.includes(src.type) ? src.type : src.speak ? 'speak' : src.dictation ? 'dictation' : (choices.length ? 'choice' : 'short');
     const speak = type === 'speak' ? normSpeak(src.speak, src.answer) : null;
+    const dictation = type === 'dictation' ? normDictation(src.dictation, src.answer) : null;
     let answer = src.answer;
     if (Array.isArray(answer)) answer = answer.join('|');
     answer = String(answer ?? '').slice(0, 5000);
@@ -195,9 +220,13 @@ export function normalizeItem(x = {}) {
       answer = answer.trim();
     }
     if (speak) answer = speak.text;
+    if (dictation) answer = dictation.sentences.join('\n');
     out.data = {
       ...out.data,
       ...(speak ? { speak } : {}),
+      ...(dictation ? { dictation, maxScore: 100 } : {}),
+      // 서술형·논술: 채점 기준과 배점 (AI 가 이걸 보고 점수를 매긴다)
+      ...(type === 'essay' ? { rubric: String(src.rubric ?? '').slice(0, 4000).trim(), maxScore: normScore(src.maxScore ?? src.max_score, 10) } : {}),
       type: type === 'speak' && !speak ? 'short' : type, choices: type === 'choice' ? choices : [], answer,
       explanation: String(src.explanation ?? src.solution ?? '').slice(0, MAX_BODY),
       hints: Array.isArray(src.hints) ? src.hints.map((h) => String(h).slice(0, 2000)).slice(0, 5) : [],
@@ -209,7 +238,7 @@ export function normalizeItem(x = {}) {
 
 const normAns = (s) => String(s ?? '').toLowerCase().replace(/\s+/g, '').replace(/[.。,]+$/, '').replace(/^\$|\$$/g, '');
 export function grade(data, answer) {
-  if (data.type === 'essay') return null;
+  if (AI_GRADED.includes(data.type)) return null; // AI 가 채점 (채점하면 점수가 붙는다)
   const a = String(answer ?? '').trim();
   if (!a) return 0;
   if (data.type === 'speak') return compare(data.speak?.text || data.answer, a).score >= (data.speak?.pass || DEFAULT_PASS) ? 1 : 0;
@@ -236,6 +265,10 @@ export function itemOut(it, full) {
   if (it.kind === 'problem') {
     o.type = data.type;
     if (data.speak) o.speak = data.speak;
+    // 받아쓰기 문장은 TTS 로 불러 줘야 해서 보낸다 (화면에는 채점한 뒤에 보여 준다)
+    if (data.dictation) o.dictation = data.dictation;
+    if (data.type === 'essay') o.rubric = data.rubric || '';
+    if (data.maxScore) o.maxScore = data.maxScore;
     o.choices = data.choices || [];
     o.hintCount = (data.hints || []).length;
     if (full) { o.answer = data.answer; o.explanation = data.explanation; o.hints = data.hints || []; }
@@ -349,6 +382,43 @@ export function currentOf(auth, workbookId) {
 }
 
 export const noteImagePath = (uid, itemId) => path.join(DATA, 'notes', `u${uid}_i${itemId}.png`);
+// 제출한 답안 그림 (받아쓰기 칸·서술형 노트) — AI 채점에 쓴다
+export const attemptImagePath = (attemptId) => path.join(DATA, 'notes', `a${attemptId}.png`);
+
+// ---------- AI 채점 (받아쓰기·서술형/논술) ----------
+// 받아쓰기 문장별 결과: [{ n, ok, written, answer, note }]. 받아쓰기는 다 맞으면 정답(1), 하나라도 틀리면 오답(0) → 오답노트
+export function gradeOut(a) {
+  if (!a) return null;
+  let detail = [];
+  try { detail = a.detail ? JSON.parse(a.detail) : []; } catch { /* 빈 값 */ }
+  return {
+    attemptId: a.id, itemId: a.item_id, score: a.score, maxScore: a.max_score, feedback: a.feedback || '', results: detail,
+    gradedBy: a.graded_by || '', gradedAt: a.graded_at, requestedAt: a.grade_requested_at, correct: a.correct,
+  };
+}
+export function saveGrade(userId, attemptId, g, author) {
+  const a = q.attempt.get(int(attemptId, -1));
+  if (!a || a.user_id !== userId) fail(404, `제출 기록 ${attemptId} 이(가) 없습니다`);
+  const it = q.item.get(a.item_id);
+  const d = parse(it?.data, {});
+  if (!AI_GRADED.includes(d.type)) fail(400, '받아쓰기·서술형 문제만 채점을 저장합니다');
+  const max = normScore(g.maxScore ?? g.max_score, d.maxScore || (d.type === 'dictation' ? 100 : 10));
+  let score = Math.max(0, Math.min(max, Number(g.score)));
+  if (!Number.isFinite(score)) fail(400, '점수(score)가 숫자가 아닙니다');
+  const results = (Array.isArray(g.results) ? g.results : []).slice(0, 20).map((r, i) => ({
+    n: int(r.n, i + 1), ok: !!r.ok, written: clean(r.written, 300), answer: clean(r.answer ?? r.correct, 300), note: clean(r.note, 500),
+  }));
+  // 받아쓰기는 맞은 문장 수로 점수를 다시 센다 (AI 가 셈을 틀려도 일정하게)
+  const total = d.dictation?.sentences?.length || results.length;
+  if (d.type === 'dictation' && results.length && total) score = Math.round((results.filter((r) => r.ok).length / total) * max * 10) / 10;
+  let correct = null;
+  if (d.type === 'dictation') correct = results.length ? (results.every((r) => r.ok) ? 1 : 0) : (score >= max ? 1 : 0);
+  q.saveGrade.run(score, max, clean(g.feedback, 20000), JSON.stringify(results), clean(author, 80) || 'AI', now(), correct, a.id);
+  const out = gradeOut(q.attempt.get(a.id));
+  live.toUser(userId, 'graded', out);
+  return out;
+}
+export const pendingGrades = (userId) => q.pendingGrades.all(userId);
 export const wbq = q;
 
 function saveDataUrlPng(file, dataUrl) {
@@ -654,7 +724,9 @@ export function workbookRoutes(r) {
     const answer = clean(b.answer, 5000);
     const correct = grade(d, answer);
     const strokes = JSON.stringify(Array.isArray(b.strokes) ? b.strokes : []);
+    if (AI_GRADED.includes(d.type) && !answer && !(Array.isArray(b.strokes) && b.strokes.length)) fail(400, d.type === 'dictation' ? '칸에 받아쓴 글씨가 없습니다' : '답을 쓰세요 (타자나 노트에 손글씨로)');
     const id = Number(q.insertAttempt.run(c.auth.user.id, it.id, answer, correct, strokes, Math.max(0, int(b.durationMs, 0)), int(b.roomId), now()).lastInsertRowid);
+    if (AI_GRADED.includes(d.type) && b.image && saveDataUrlPng(attemptImagePath(id), b.image)) q.setAttemptImage.run(id);
     const score = d.type === 'speak' ? compare(d.speak?.text || d.answer, answer).score : undefined;
     return { attemptId: id, correct, score, answer: d.answer, explanation: d.explanation, type: d.type };
   });
@@ -666,7 +738,25 @@ export function workbookRoutes(r) {
     const a = q.attempt.get(int(c.p.id, -1));
     if (!a || a.user_id !== c.auth.user.id) fail(404, '기록이 없습니다');
     const { it } = readableItem(c.auth, a.item_id);
-    return { attempt: { ...a, strokes: parse(a.strokes, []) }, item: itemOut(it, true) };
+    return { attempt: { ...a, strokes: parse(a.strokes, []) }, item: itemOut(it, true), grade: a.graded_at ? gradeOut(a) : null };
+  });
+  r.get('/api/attempts/:id/image.png', (c) => {
+    const a = q.attempt.get(int(c.p.id, -1));
+    if (!a || a.user_id !== c.auth.user.id || !a.has_image) fail(404, '답안 그림이 없습니다');
+    c.res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' });
+    fs.createReadStream(attemptImagePath(a.id)).pipe(c.res);
+  });
+  // AI 채점 결과 저장 (앱에서 내 API 키로 채점한 경우). 커넥터 AI 는 MCP submit_grade 로 저장한다
+  r.post('/api/attempts/:id/grade', async (c) => {
+    const b = await c.body();
+    return { grade: saveGrade(c.auth.user.id, c.p.id, b, b.author) };
+  });
+  // 커넥터 AI 에게 채점 부탁: 표시만 해 두면 AI 가 get_grading_requests 로 읽어 간다
+  r.post('/api/attempts/:id/grade-request', (c) => {
+    const a = q.attempt.get(int(c.p.id, -1));
+    if (!a || a.user_id !== c.auth.user.id) fail(404, '기록이 없습니다');
+    q.requestGrade.run(now(), a.id);
+    return { ok: true, attemptId: a.id };
   });
 
   // ----- 학습토론 (댓글) -----

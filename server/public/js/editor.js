@@ -44,6 +44,7 @@ export async function viewEditor(el, { id }) {
         h('div', { class: 'ed-add' },
           h('button', { class: 'btn small', text: '+ 개념', onclick: () => addItem(u, { kind: 'concept', title: '새 개념', body: '' }) }),
           h('button', { class: 'btn small', text: '+ 문제', onclick: () => addItem(u, { kind: 'problem', type: 'choice', title: '새 문제', body: '', choices: ['', '', '', ''], answer: '1' }) }),
+          h('button', { class: 'btn small', text: '+ 받아쓰기', title: '문장을 불러 주면 칸에 받아쓰고 AI 가 채점', onclick: () => addItem(u, { kind: 'problem', type: 'dictation', title: `받아쓰기 ${u.items.filter((x) => x.type === 'dictation').length + 1}회`, body: '잘 듣고 칸에 바르게 쓰세요.', dictation: { sentences: [] } }) }),
           h('button', { class: 'btn small', text: '+ 종합테스트', onclick: () => addItem(u, { kind: 'problem', section: 'test', type: 'choice', title: '[종합] 새 문제', body: '', choices: ['', '', '', ''], answer: '1' }) }),
           h('button', { class: 'btn small ai', text: '🤖 AI 문제', onclick: () => aiDialog(u) }))));
     }
@@ -121,7 +122,17 @@ export async function viewEditor(el, { id }) {
 
     let getProblem = () => ({});
     if (item.kind === 'problem') {
-      const type = h('select', {}, [['choice', '객관식'], ['short', '단답형'], ['essay', '서술형'], ['speak', '🎤 읽기 (소리 내어 읽고 발음 확인)']].map(([v, l]) => h('option', { value: v, text: l, selected: item.type === v })));
+      const type = h('select', {}, [['choice', '객관식'], ['short', '단답형'], ['essay', '✍️ 서술형·논술 (AI 채점)'], ['speak', '🎤 읽기 (소리 내어 읽고 발음 확인)'], ['dictation', '✏️ 받아쓰기 (불러 주면 칸에 쓰고 AI 채점)']].map(([v, l]) => h('option', { value: v, text: l, selected: item.type === v })));
+      const D = item.dictation || {};
+      const dText = h('textarea', { rows: 10, value: (D.sentences || []).join('\n'), placeholder: '한 줄에 문장 하나 (최대 10개)\n예)\n나는 학교에 갑니다.\n꽃이 활짝 피었어요.' });
+      const dCount = h('span', { class: 'muted small' });
+      const countD = () => { const n = dText.value.split('\n').filter((x) => x.trim()).length; dCount.textContent = `${n} / 10문장${n > 10 ? ' — 10개까지만 저장돼요' : ''}`; };
+      dText.addEventListener('input', countD); countD();
+      const dLang = h('select', {}, [['ko', '한국어'], ['en', '영어']].map(([v, l]) => h('option', { value: v, text: l, selected: (D.lang || 'ko') === v })));
+      const dRepeat = h('select', {}, [['1', '1번'], ['2', '2번'], ['3', '3번']].map(([v, l]) => h('option', { value: v, text: l, selected: String(D.repeat || 2) === v })));
+      const dGap = h('select', {}, [5, 8, 10, 15, 20, 30].map((v) => h('option', { value: String(v), text: `${v}초`, selected: (D.gap || 10) === v })));
+      const rubric = h('textarea', { rows: 4, value: item.rubric || '', placeholder: '채점 기준 (예)\n- 주장이 분명하다 (3점)\n- 근거를 두 가지 이상 들었다 (4점)\n- 맞춤법·문장이 바르다 (3점)' });
+      const maxScore = h('input', { type: 'number', min: 1, max: 1000, value: item.maxScore || 10, style: 'width:6em' });
       const S = item.speak || {};
       const sText = h('textarea', { rows: 3, value: S.text || '', placeholder: '소리 내어 읽을 글 (예: I usually get up at seven.)' });
       const sLang = h('select', {}, [['en', '영어'], ['ko', '한국어']].map(([v, l]) => h('option', { value: v, text: l, selected: (S.lang || 'en') === v })));
@@ -151,9 +162,16 @@ export async function viewEditor(el, { id }) {
             h('div', { class: 'row wrap' }, h('label', { class: 'field' }, '언어', sLang), h('label', { class: 'field' }, '맞힌 낱말이 이만큼이면 통과', sPass)),
             h('label', { class: 'check' }, sHide, '글을 숨기고 듣고 따라 말하기'));
           return;
+        } else if (type.value === 'dictation') {
+          answerEl = dText;
+          answerBox.append(h('label', { class: 'field' }, h('span', {}, '불러 줄 문장 ', dCount), dText),
+            h('div', { class: 'row wrap' }, h('label', { class: 'field' }, '언어', dLang), h('label', { class: 'field' }, '문장마다 읽는 횟수', dRepeat), h('label', { class: 'field' }, '다음 문장까지 쓸 시간', dGap)),
+            h('p', { class: 'muted small', text: '학생이 문장을 듣고 칸 공책에 손으로 쓰면, AI 가 글씨를 읽어 맞춤법·띄어쓰기를 채점합니다 (100점 만점). 여러 회차는 문제를 여러 개 만드세요.' }));
+          return;
         } else if (type.value === 'short') answerEl = h('input', { value: prev || '', placeholder: '정답 (여러 표현을 인정하려면 | 로: 3|셋|3개)' });
         else answerEl = h('textarea', { rows: 3, value: prev || '', placeholder: '모범 답안' });
-        answerBox.append(h('label', { class: 'field' }, '정답', answerEl));
+        answerBox.append(h('label', { class: 'field' }, type.value === 'essay' ? '모범 답안' : '정답', answerEl));
+        if (type.value === 'essay') answerBox.append(h('label', { class: 'field' }, '채점 기준 (AI 가 이 기준으로 채점)', rubric), h('label', { class: 'field' }, '배점 ', maxScore));
       };
       type.addEventListener('change', () => { drawChoices(); drawAnswer(); });
       drawChoices();
@@ -162,6 +180,8 @@ export async function viewEditor(el, { id }) {
         h('label', { class: 'field' }, '해설', explanation), h('label', { class: 'field' }, '힌트', hints));
       getProblem = () => ({
         ...(type.value === 'speak' ? { speak: { text: sText.value, lang: sLang.value, hide: sHide.checked, pass: Number(sPass.value) } } : { speak: null }),
+        ...(type.value === 'dictation' ? { dictation: { sentences: dText.value.split('\n'), lang: dLang.value, repeat: Number(dRepeat.value), gap: Number(dGap.value) } } : { dictation: null }),
+        ...(type.value === 'essay' ? { rubric: rubric.value, maxScore: Number(maxScore.value) } : {}),
         type: type.value, choices: type.value === 'choice' ? choices.map((c) => c.trim()).filter(Boolean) : [],
         answer: answerEl.value, explanation: explanation.value, hints: hints.value.split('\n').map((x) => x.trim()).filter(Boolean), section: section.value,
       });

@@ -276,6 +276,18 @@ if (!hasCol('rooms', 'join_mode')) {
 }
 if (!hasCol('room_members', 'status')) db.exec("ALTER TABLE room_members ADD COLUMN status TEXT NOT NULL DEFAULT 'active'"); // active | pending
 
+// AI 채점 (받아쓰기·서술형/논술): 점수·피드백·문장별 결과. 채점 요청 시각, 제출한 답안 그림(받아쓰기 칸·노트)
+if (!hasCol('attempts', 'score')) {
+  db.exec(`ALTER TABLE attempts ADD COLUMN score REAL;
+    ALTER TABLE attempts ADD COLUMN max_score REAL;
+    ALTER TABLE attempts ADD COLUMN feedback TEXT NOT NULL DEFAULT '';
+    ALTER TABLE attempts ADD COLUMN detail TEXT NOT NULL DEFAULT '';
+    ALTER TABLE attempts ADD COLUMN graded_by TEXT NOT NULL DEFAULT '';
+    ALTER TABLE attempts ADD COLUMN graded_at INTEGER;
+    ALTER TABLE attempts ADD COLUMN grade_requested_at INTEGER;
+    ALTER TABLE attempts ADD COLUMN has_image INTEGER NOT NULL DEFAULT 0;`);
+}
+
 // Begent 통합 로그인(SSO): OIDC sub 로 로컬 사용자에 연결한다. SSO 로 만든 사용자의 pw 는 '!sso' (로컬 로그인 불가)
 if (!hasCol('users', 'sso_sub')) db.exec('ALTER TABLE users ADD COLUMN sso_sub TEXT');
 db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_sso_sub ON users(sso_sub) WHERE sso_sub IS NOT NULL');

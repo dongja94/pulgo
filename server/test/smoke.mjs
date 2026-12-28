@@ -435,6 +435,73 @@ await step('듣기·읽기(발음) 문제', async () => {
   assert.equal(ex.units[0].items[1].speak.text, 'I usually get up at 7.');
 });
 
+await step('받아쓰기·서술형: 제출 → AI 채점 (API·커넥터)', async () => {
+  const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+  const r = await api(A, 'POST', '/api/workbooks/import', { title: '초2 받아쓰기', subject: '국어', grade: '초2', units: [{ title: '1회', items: [
+    { kind: 'problem', type: 'dictation', title: '받아쓰기 1회', body: '잘 듣고 쓰세요.', dictation: { sentences: ['1. 나는 학교에 갑니다.', '꽃이 활짝 피었어요.', '하늘이 맑아요.'], repeat: 3, gap: 7 } },
+    { kind: 'problem', type: 'essay', title: '논술', body: '숙제가 필요한지 쓰세요.', answer: '필요하다…', rubric: '- 주장 (4점)\n- 근거 (6점)', maxScore: 10 },
+    { kind: 'problem', title: '문장만으로', dictation: Array.from({ length: 12 }, (_, i) => `문장 ${i + 1}`) },
+  ] }] });
+  const w = await api(A, 'GET', `/api/workbooks/${r.workbook.id}`);
+  const [dict, essay, many] = w.workbook.units[0].items;
+  assert.equal(dict.type, 'dictation');
+  assert.deepEqual(dict.dictation, { lang: 'ko', sentences: ['나는 학교에 갑니다.', '꽃이 활짝 피었어요.', '하늘이 맑아요.'], repeat: 3, gap: 7 });
+  assert.equal(dict.maxScore, 100);
+  assert.equal(essay.rubric, '- 주장 (4점)\n- 근거 (6점)');
+  assert.equal(essay.maxScore, 10);
+  assert.equal(many.type, 'dictation');
+  assert.equal(many.dictation.sentences.length, 10); // 한 회차 10문장까지
+  // 편집해도 문장이 남는다
+  await api(A, 'PATCH', `/api/items/${dict.id}`, { title: '받아쓰기 1회(고침)' });
+  assert.equal((await api(A, 'GET', `/api/items/${dict.id}`)).item.dictation.sentences.length, 3);
+  // 빈 칸 공책은 못 낸다
+  await assert.rejects(api(A, 'POST', `/api/items/${dict.id}/attempts`, { answer: '', strokes: [] }), { status: 400 });
+  const stroke = [{ id: 's1', c: '#000', w: 3, s: 0, p: [[100, 60, 0.5, 0], [140, 80, 0.5, 30]] }];
+  const at = await api(A, 'POST', `/api/items/${dict.id}/attempts`, { answer: '', strokes: stroke, image: PNG });
+  assert.equal(at.correct, null);
+  assert.equal(at.answer, '나는 학교에 갑니다.\n꽃이 활짝 피었어요.\n하늘이 맑아요.');
+  assert.equal((await fetch(`${BASE}/api/attempts/${at.attemptId}/image.png`, { headers: { authorization: `Bearer ${A}` } })).status, 200);
+  // 커넥터 AI 에게 채점 부탁 → MCP 로 읽고 점수 보내기
+  const sa2 = await stream(A);
+  await api(A, 'POST', `/api/attempts/${at.attemptId}/grade-request`);
+  const mcp = async (name, args) => {
+    const res = await fetch(`${BASE}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${apiToken}` }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) });
+    return (await res.json()).result;
+  };
+  const req = await mcp('get_grading_requests', {});
+  assert.match(req.content[0].text, new RegExp(`제출 기록 ${at.attemptId}`));
+  assert.match(req.content[0].text, /2\. 꽃이 활짝 피었어요\./);
+  assert.ok(req.content.some((c) => c.type === 'image'));
+  // AI 가 점수를 잘못 세도 맞은 문장 수로 다시 센다: 2/3 → 66.7
+  const sub = await mcp('submit_grade', { attempt_id: at.attemptId, score: 90, max_score: 100, feedback: '잘했어요!', results: [
+    { n: 1, ok: true, written: '나는 학교에 갑니다.' }, { n: 2, ok: false, written: '꼿이 활짝 피었어요.', note: '꽃 받침 ㅊ' }, { n: 3, ok: true } ] });
+  assert.match(sub.content[0].text, /66\.7 \/ 100/);
+  const ev = await sa2.wait('graded');
+  assert.equal(ev.attemptId, at.attemptId);
+  assert.equal(ev.correct, 0); // 하나 틀림 → 오답노트
+  assert.equal(ev.results[1].note, '꽃 받침 ㅊ');
+  sa2.close();
+  assert.equal((await mcp('get_grading_requests', {})).content[0].text.includes('기다리는 답안이 없습니다'), true);
+  const list = (await api(A, 'GET', `/api/attempts?itemId=${dict.id}`)).attempts;
+  assert.equal(list[0].score, 66.7);
+  assert.equal((await api(A, 'GET', `/api/attempts/${at.attemptId}`)).grade.results.length, 3);
+  // 다시 연습 → 다 맞음 (앱에서 API 키로 채점한 결과 저장)
+  const at2 = await api(A, 'POST', `/api/items/${dict.id}/attempts`, { answer: '', strokes: stroke, image: PNG });
+  const g2 = await api(A, 'POST', `/api/attempts/${at2.attemptId}/grade`, { score: 100, maxScore: 100, results: [1, 2, 3].map((n) => ({ n, ok: true })), author: 'Claude (sonnet-5-6)' });
+  assert.equal(g2.grade.score, 100);
+  assert.equal(g2.grade.correct, 1);
+  // 서술형: 타자 답 + 배점 넘는 점수는 배점으로
+  const at3 = await api(A, 'POST', `/api/items/${essay.id}/attempts`, { answer: '숙제는 복습에 도움이 되어 필요합니다.' });
+  const g3 = await api(A, 'POST', `/api/attempts/${at3.attemptId}/grade`, { score: 15, feedback: '근거를 하나 더' });
+  assert.equal(g3.grade.score, 10);
+  assert.equal(g3.grade.maxScore, 10);
+  assert.equal(g3.grade.correct, null);
+  // 다른 사람 기록은 채점 못 함, 객관식은 채점 저장 안 함
+  await assert.rejects(api(B, 'POST', `/api/attempts/${at3.attemptId}/grade`, { score: 1 }), { status: 404 });
+  const at4 = await api(A, 'POST', `/api/items/${probChoice.id}/attempts`, { answer: '1' });
+  await assert.rejects(api(A, 'POST', `/api/attempts/${at4.attemptId}/grade`, { score: 1 }), { status: 400 });
+});
+
 await step('Begent 계정(SSO) 로그인: 연결·새로 시작·웹훅', async () => {
   const conf = await api(null, 'GET', '/api/auth/config');
   assert.equal(conf.sso, true);

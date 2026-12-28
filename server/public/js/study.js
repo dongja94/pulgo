@@ -3,7 +3,8 @@ import { get, put, post, del, bus, session } from './api.js';
 import { h, clear, toast, modal, fmtTime, debounce, deviceName } from './util.js';
 import { md, mdEl, mdInline } from './md.js';
 import { InkCanvas, inkToolbar } from './ink.js';
-import { aiConf, aiName, aiCan, aiCanMake, sendToClaude, connectorPrompt, explainWithApi, makeProblemsWithApi, problemText } from './ai.js';
+import { aiConf, aiName, aiCan, aiCanMake, sendToClaude, connectorPrompt, explainWithApi, makeProblemsWithApi, problemText, gradeWithApi } from './ai.js';
+import { makePaper, DictationPlayer, gradeCard } from './dictation.js';
 import { state, go, loadFriends, userPicker, subjectGroup } from './app.js';
 import { attachLookup, toggleTranslation, readAloud, stopReading, closePopup } from './lookup.js';
 import { speak, stopSpeaking, playScript, parseScript, canListen, listen, stopListening, listenUnavailableReason } from './speech.js';
@@ -11,7 +12,8 @@ import { compare } from './score.js';
 import { openSolution, shareSolutionDialog } from './people.js';
 
 const SEC_LABEL = { main: '', test: '🏁 종합테스트', extra: '✨ 추가문제' };
-const TYPE_LABEL = { choice: '객관식', short: '단답형', essay: '서술형', speak: '🎤 읽기' };
+const TYPE_LABEL = { choice: '객관식', short: '단답형', essay: '✍️ 서술형·논술', speak: '🎤 읽기', dictation: '✏️ 받아쓰기' };
+const AI_GRADED = ['essay', 'dictation']; // AI 가 채점하는 유형
 
 // 문제집의 항목을 보여 줄 순서로: 단원마다 본문 → 종합테스트 → 추가문제
 export function flatten(wb) {
@@ -141,6 +143,9 @@ export async function viewStudy(el, { wbId, itemId }) {
   const syncPos = debounce(() => put('/api/position', { itemId: item.id, device: deviceName(), clientId: session.clientId }).catch(() => {}), 400);
 
   // ----- 그리기 -----
+  let player = null; // 받아쓰기 불러 주기
+  let autoWide = false;
+  cleanups.push(() => player?.stop());
   function render() {
     item = flat[idx];
     selected = null;
@@ -153,6 +158,18 @@ export async function viewStudy(el, { wbId, itemId }) {
     pos.textContent = `${idx + 1} / ${flat.length}`;
     prevBtn.disabled = idx === 0;
     nextBtn.disabled = idx === flat.length - 1;
+    // 받아쓰기: 오른쪽 노트가 칸 공책이 되고 넓어진다
+    player?.stop();
+    player = null;
+    if (item.type === 'dictation') {
+      const P = makePaper(item.dictation, () => player?.cur ?? -1);
+      ink.setPaper(P.paper, P.height);
+      if (!main.classList.contains('note-wide')) { main.classList.add('note-wide'); autoWide = true; }
+      main.classList.remove('no-note');
+    } else {
+      ink.setPaper(null);
+      if (autoWide) { main.classList.remove('note-wide'); autoWide = false; }
+    }
     renderContent();
     renderQueue();
     renderOutline();
@@ -272,6 +289,7 @@ export async function viewStudy(el, { wbId, itemId }) {
 
   function answerArea() {
     const box = h('div', { class: 'answer-area' });
+    let lastSubmit = null;
     const result = h('div', { class: 'result' });
     let input;
     if (item.type === 'choice') {
@@ -284,17 +302,24 @@ export async function viewStudy(el, { wbId, itemId }) {
       }));
     } else if (item.type === 'speak') {
       input = speakInput();
+    } else if (item.type === 'dictation') {
+      input = dictationInput();
     } else if (item.type === 'short') {
       input = h('input', { class: 'short-input', placeholder: '답을 쓰세요', autocomplete: 'off', onkeydown: (e) => { if (e.key === 'Enter') submit(); } });
     } else {
-      input = h('textarea', { class: 'essay-input', rows: 4, placeholder: '풀이와 답을 쓰세요 (노트에 쓴 풀이도 함께 저장됩니다)' });
+      input = h('textarea', { class: 'essay-input', rows: item.type === 'essay' ? 8 : 4, placeholder: item.type === 'essay' ? '여기에 타자로 쓰거나, 오른쪽 노트에 S펜으로 쓰세요. 둘 다 함께 채점돼요' : '풀이와 답을 쓰세요 (노트에 쓴 풀이도 함께 저장됩니다)' });
     }
+    // 서술형·논술: 배점과 채점 기준
+    const essayInfo = item.type === 'essay' ? h('div', { class: 'essay-info' },
+      h('strong', { text: `📝 배점 ${item.maxScore || 10}점` }), h('span', { class: 'muted small', text: ' · 제출하면 AI 가 채점해요' }),
+      item.rubric ? h('details', {}, h('summary', { text: '채점 기준 보기' }), mdEl(item.rubric)) : null) : null;
+    const history = AI_GRADED.includes(item.type) ? gradeHistory() : null;
     const hintBox = h('div', { class: 'hints' });
-    const submitBtn = h('button', { class: 'btn primary big', text: '제출', onclick: () => submit() });
-    box.append(input,
+    const submitBtn = h('button', { class: 'btn primary big', text: item.type === 'dictation' ? '✅ 다 썼어요 · 제출' : '제출', onclick: () => submit() });
+    box.append(essayInfo || '', input, history || '',
       h('div', { class: 'answer-actions' }, item.type === 'speak' ? null : submitBtn,
         item.hintCount ? h('button', { class: 'btn', text: `💡 힌트 (${item.hintCount})`, onclick: (e) => showHint(e.target) }) : null,
-        h('button', { class: 'btn', text: '정답 보기', onclick: () => reveal() }),
+        h('button', { class: 'btn', text: item.type === 'essay' ? '모범 답안 보기' : '정답 보기', onclick: () => reveal() }),
         h('button', { class: 'btn', text: '✨ 비슷한 문제', onclick: () => similarDialog() }),
         h('button', { class: 'btn', text: '📤 문제 공유', onclick: () => shareItem() })),
       hintBox, result);
@@ -305,6 +330,103 @@ export async function viewStudy(el, { wbId, itemId }) {
       hintBox.append(h('div', { class: 'hint' }, h('strong', { text: `힌트 ${hintN + 1}` }), mdEl(r.hint || '')));
       hintN++;
       btn.textContent = hintN >= item.hintCount ? '💡 힌트 끝' : `💡 힌트 (${hintN}/${item.hintCount})`;
+    }
+
+    // 받아쓰기: 문장을 번호와 함께 불러 준다. 학생은 오른쪽 칸 공책에 쓴다
+    function dictationInput() {
+      const D = item.dictation || { sentences: [] };
+      const wrap = h('div', { class: 'dict-box no-lookup' });
+      if (!D.sentences.length) { wrap.append(h('p', { class: 'muted', text: '아직 받아쓰기 문장이 없습니다. 편집에서 문장을 넣어 주세요.' })); return wrap; }
+      const status = h('div', { class: 'dict-status' });
+      const nums = h('div', { class: 'dict-nums' });
+      const playBtn = h('button', { class: 'btn primary big' });
+      const againBtn = h('button', { class: 'btn', text: '🔁 다시 듣기', onclick: () => player.again() });
+      const nextBtn2 = h('button', { class: 'btn', text: '⏭ 다 썼어요 · 다음', onclick: () => { if (player.wait > 0) player.skipWait(); else if (player.cur < player.n - 1) player.play(player.cur + 1); } });
+      const speed = h('select', { onchange: (e) => player.setRate(Number(e.target.value)) },
+        [['0.7', '🐢 천천히'], ['0.85', '보통'], ['1', '🐇 빠르게']].map(([v, l]) => h('option', { value: v, text: l })));
+      player = new DictationPlayer(D, { onState: draw });
+      speed.value = String(player.rate);
+      function draw() {
+        const p = player;
+        playBtn.textContent = p.playing ? '⏸ 멈추기' : p.done ? '🔁 처음부터 다시 듣기' : p.cur < 0 ? '▶ 받아쓰기 시작' : '▶ 이어서 듣기';
+        againBtn.disabled = p.cur < 0;
+        nextBtn2.disabled = p.cur < 0 || (p.cur >= p.n - 1 && !p.wait);
+        status.textContent = p.cur < 0 ? `문장 ${p.n}개를 하나씩 ${D.repeat}번 불러 줘요. 잘 듣고 오른쪽 칸에 번호에 맞춰 쓰세요.`
+          : p.done && !p.playing ? '다 불렀어요! 다시 확인하고 제출하세요.'
+            : p.wait > 0 ? `✍️ ${p.cur + 1}번 쓰는 시간… ${p.wait}초 뒤 ${p.cur + 2}번` : `🔊 ${p.cur + 1}번 / ${p.n}`;
+        nums.querySelectorAll('button').forEach((b, i) => b.classList.toggle('on', i === p.cur));
+        ink.redraw(); // 지금 문장 줄 표시
+      }
+      playBtn.onclick = () => {
+        if (player.playing) player.stop();
+        else if (player.done) { player.reset(); player.play(0); }
+        else player.play();
+      };
+      nums.append(...D.sentences.map((_, i) => h('button', { class: 'dict-num', text: String(i + 1), title: `${i + 1}번 다시 듣기`, onclick: () => player.again(i) })));
+      wrap.append(status, h('div', { class: 'row wrap' }, playBtn, againBtn, nextBtn2, h('label', { class: 'small' }, '빠르기 ', speed)), nums,
+        h('p', { class: 'muted small', text: '번호를 누르면 그 문장만 다시 들어요. 다 쓰면 제출하고 AI 채점을 받아 보세요.' }));
+      draw();
+      return wrap;
+    }
+
+    // 지난 채점 기록 (반복 연습): 1회 60점 → 2회 80점 …
+    function gradeHistory() {
+      const el = h('div', { class: 'grade-history' });
+      get(`/api/attempts?itemId=${item.id}`).then((r) => {
+        const list = r.attempts.filter((a) => a.graded_at).reverse();
+        if (!list.length) return;
+        el.append(h('span', { class: 'muted small', text: '지난 채점: ' }), ...list.slice(-8).map((a, i) => h('button', {
+          class: 'chip', text: `${i + 1}회 ${a.score}점`, title: fmtTime(a.created_at),
+          onclick: async () => { const x = await get(`/api/attempts/${a.id}`); if (x.grade) modal(`${i + 1}회 채점 결과`, gradeCard(x.grade, { item })); },
+        })));
+      }).catch(() => {});
+      return el;
+    }
+
+    // 제출한 뒤: AI 채점 받기 (내 API 키로 바로 / 고른 AI 에게 커넥터로)
+    function gradePanel(attemptId, typed, image) {
+      const panel = h('div', { class: 'grade-panel' });
+      const out = h('div');
+      const retry = h('button', { class: 'btn', text: '🔁 다시 하기', onclick: () => {
+        if (item.type === 'dictation') { ink.clear(); saveNote(); player?.reset(); } else input.value = '';
+        clear(result); content.scrollTop = 0;
+      } });
+      const byApi = aiConf.hasKey ? h('button', { class: 'btn primary', text: '⚡ 바로 채점 (Claude API)', onclick: async (e) => {
+        e.target.disabled = true;
+        clear(out).append(h('div', { class: 'expl-card waiting' }, h('strong', { text: '⚡ Claude 가 채점하는 중…' })));
+        try {
+          if (!solution?.answer) solution = await get(`/api/items/${item.id}/solution`).catch(() => solution);
+          const g = await gradeWithApi({ item, answerText: solution?.answer, image, typed });
+          const r = await post(`/api/attempts/${attemptId}/grade`, g);
+          showGrade(r.grade);
+        } catch (ex) { clear(out); toast(ex.message, { kind: 'error' }); }
+        e.target.disabled = false;
+      } }) : null;
+      const canSee = aiCan('connector') || (item.type === 'essay' && typed);
+      const byAi = h('button', { class: `btn ${byApi ? '' : 'primary'}`, text: `🤖 ${aiName()} 에게 채점 부탁`, disabled: !canSee, onclick: async () => {
+        try {
+          if (aiCan('connector')) await post(`/api/attempts/${attemptId}/grade-request`);
+          toast(sendToClaude(connectorPrompt.grade(attemptId, item, typed)), { ms: 6000 });
+          const back = aiCan('connector') && aiCan('write');
+          clear(out).append(h('div', { class: 'expl-card waiting' }, h('strong', { text: back ? `⏳ ${aiName()} 의 채점을 기다리는 중…` : `💬 ${aiName()} 대화창에서 채점 결과를 보세요` }),
+            h('p', { class: 'muted small', text: back ? `${aiName()} 대화창에서 보내기를 누르세요. 채점이 끝나면 점수가 이 화면에 나타나요.` : `${aiName()} 는 결과를 풀고로 보내 줄 수 없어서 대화창에 나와요.` })));
+          waitingGrade = attemptId;
+        } catch (ex) { toast(ex.message, { kind: 'error' }); }
+      } });
+      function showGrade(g) {
+        waitingGrade = null;
+        clear(out).append(gradeCard(g, { item }));
+        if (item.type === 'essay' && solution?.answer) out.append(h('details', { class: 'solution' }, h('summary', { text: '모범 답안 보기' }), mdEl(solution.answer)));
+        const prev = wb.stats[item.id] || { tries: 0, ever: null };
+        if (g.correct !== null && g.correct !== undefined) { wb.stats[item.id] = { ...prev, ever: Math.max(prev.ever ?? -1, g.correct), last: g.correct }; renderOutline(); }
+      }
+      panel.showGrade = showGrade;
+      panel.append(
+        h('div', { class: 'verdict essay', text: item.type === 'dictation' ? '✏️ 제출했어요! AI 에게 채점을 받아 보세요' : '✍️ 제출했어요! AI 에게 채점을 받아 보세요' }),
+        h('div', { class: 'row wrap' }, byApi, byAi, retry),
+        !canSee ? h('p', { class: 'muted small', text: `${aiName()} 는 풀고 커넥터를 쓸 수 없어 손글씨를 볼 수 없어요. 설정에서 Claude API 키를 넣거나 커넥터가 되는 AI 를 고르세요.` }) : null,
+        out);
+      return panel;
     }
 
     // 읽기 문제: 읽을 글(또는 듣고 따라 말하기) + 들어 보기 + 마이크
@@ -357,13 +479,18 @@ export async function viewStudy(el, { wbId, itemId }) {
     }
 
     async function submit() {
-      const answer = item.type === 'choice' ? selected : item.type === 'speak' ? (input.dataset.said || '') : input.value.trim();
+      const answer = item.type === 'choice' ? selected : item.type === 'speak' ? (input.dataset.said || '') : item.type === 'dictation' ? '' : input.value.trim();
       if (!answer && item.type === 'speak') { toast('🎤 읽기 시작을 누르고 소리 내어 읽어 보세요'); return; }
-      if (!answer) { toast(item.type === 'choice' ? '보기를 고르세요' : '답을 쓰세요'); return; }
+      if (item.type === 'dictation' && ink.isEmpty()) { toast('오른쪽 칸에 받아쓴 글씨가 없어요'); return; }
+      if (item.type === 'essay' && !answer && ink.isEmpty()) { toast('답을 타자로 쓰거나 오른쪽 노트에 써 주세요'); return; }
+      if (!answer && !AI_GRADED.includes(item.type)) { toast(item.type === 'choice' ? '보기를 고르세요' : '답을 쓰세요'); return; }
+      if (item.type === 'dictation') player?.stop();
+      const image = AI_GRADED.includes(item.type) && !ink.isEmpty() ? ink.toPNG(1000) : null;
       submitBtn.disabled = true;
       try {
         saveNote.flush();
-        const r = await post(`/api/items/${item.id}/attempts`, { answer, strokes: ink.visible(), durationMs: Date.now() - openedAt });
+        const r = await post(`/api/items/${item.id}/attempts`, { answer, strokes: ink.visible(), durationMs: Date.now() - openedAt, image });
+        lastSubmit = { attemptId: r.attemptId, typed: answer, image };
         solution = { answer: r.answer, explanation: r.explanation, score: r.score };
         const prev = wb.stats[item.id] || { tries: 0, ever: null };
         wb.stats[item.id] = { tries: prev.tries + 1, ever: Math.max(prev.ever ?? -1, r.correct ?? -1), last: r.correct };
@@ -381,6 +508,18 @@ export async function viewStudy(el, { wbId, itemId }) {
 
     function showResult(correct, answer) {
       clear(result);
+      // 받아쓰기·서술형: 제출하면 채점 받기 (정답은 채점한 뒤에)
+      if (AI_GRADED.includes(item.type) && correct === null && lastSubmit) {
+        gradeBox = gradePanel(lastSubmit.attemptId, lastSubmit.typed, lastSubmit.image);
+        result.append(gradeBox);
+        result.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        return;
+      }
+      if (item.type === 'dictation') {
+        result.append(h('div', { class: 'solution' }, h('strong', { text: '받아쓰기 문장' }),
+          h('ol', {}, (item.dictation?.sentences || []).map((x) => h('li', { text: x })))));
+        return;
+      }
       if (item.type === 'choice') {
         input.querySelectorAll('.choice').forEach((b, i) => {
           b.classList.toggle('right', String(i + 1) === String(solution.answer));
@@ -456,6 +595,8 @@ export async function viewStudy(el, { wbId, itemId }) {
   }
 
   let askInput;
+  let gradeBox = null; // 지금 보이는 채점 패널
+  let waitingGrade = null; // 커넥터 AI 채점을 기다리는 제출 번호
   let target;
   const explList = h('div', { class: 'expl-list' });
   async function renderAi() {
@@ -637,6 +778,11 @@ export async function viewStudy(el, { wbId, itemId }) {
   }
 
   // ----- 실시간 -----
+  cleanups.push(bus.on('graded', (g) => {
+    if (g.itemId !== item.id) return;
+    if (gradeBox?.showGrade && (waitingGrade === g.attemptId || !waitingGrade)) gradeBox.showGrade(g);
+    toast(`🤖 채점이 끝났어요: ${g.score} / ${g.maxScore}점`);
+  }));
   cleanups.push(bus.on('explanation', (e) => {
     if (e.itemId === item.id) {
       waiting?.remove();

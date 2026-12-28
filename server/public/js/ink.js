@@ -23,6 +23,8 @@ export class InkCanvas {
     this.readOnly = readOnly;
     this.background = background;
     this.cb = { onChange, onStroke, onErase, onClear };
+    this.paper = null; // 종이 무늬 (받아쓰기 칸 공책 등): (ctx) => void, 논리 좌표로 그린다
+    this.pageHeight = PAGE;
     this.height = PAGE;
     this.cur = null;
     this.remoteCursor = null;
@@ -38,7 +40,7 @@ export class InkCanvas {
   resize() {
     const cssW = this.wrap.clientWidth || 300;
     this.scale = cssW / W;
-    const need = Math.max(PAGE, this._contentBottom() + 500);
+    const need = Math.max(this.pageHeight, this._contentBottom() + 500);
     this.height = Math.max(this.height, need);
     const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
     this.canvas.style.width = `${cssW}px`;
@@ -70,7 +72,16 @@ export class InkCanvas {
     this.strokes = Array.isArray(strokes) ? strokes.filter((s) => s && Array.isArray(s.p)) : [];
     this.history = [];
     this.redoStack = [];
-    this.height = PAGE;
+    this.height = this.pageHeight;
+    this.resize();
+  }
+
+  // 종이 바꾸기: paper(ctx) 가 칸·번호를 그린다 (그림으로 내보낼 때도 같이 그려 AI 가 칸을 본다). null 이면 보통 노트
+  setPaper(paper, pageHeight = PAGE) {
+    this.paper = paper || null;
+    this.pageHeight = paper ? pageHeight : PAGE;
+    this.background = paper ? 'plain' : 'grid';
+    this.height = this.pageHeight;
     this.resize();
   }
   visible() { return this.strokes.filter((s) => !s.e); }
@@ -233,6 +244,7 @@ export class InkCanvas {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
     ctx.setTransform(this.scale * this.dpr, 0, 0, this.scale * this.dpr, 0, 0);
+    if (this.paper) { ctx.save(); this.paper(ctx); ctx.restore(); }
     for (const s of this.strokes) {
       if (s.e && s.e <= upTo) continue;
       if (upTo !== Infinity && s.s > upTo) continue;
@@ -274,6 +286,7 @@ export class InkCanvas {
   toPNG(maxW = 1000) {
     const vis = this.visible();
     if (!vis.length) return null;
+    if (this.paper) return this.sheetPNG(maxW);
     let minY = Infinity;
     let maxY = 0;
     for (const s of vis) for (const p of s.p) { minY = Math.min(minY, p[1]); maxY = Math.max(maxY, p[1]); }
@@ -288,6 +301,22 @@ export class InkCanvas {
     ctx.fillRect(0, 0, cv.width, cv.height);
     ctx.setTransform(k, 0, 0, k, 0, -top * k);
     for (const s of vis) drawStroke(ctx, s);
+    return cv.toDataURL('image/png');
+  }
+
+  // 종이(칸·번호)까지 그린 한 장 전체 (받아쓰기 답안)
+  sheetPNG(maxW = 1000) {
+    const k = maxW / W;
+    const hgt = Math.min(this.pageHeight, 4000);
+    const cv = document.createElement('canvas');
+    cv.width = maxW;
+    cv.height = Math.round(hgt * k);
+    const ctx = cv.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, cv.width, cv.height);
+    ctx.setTransform(k, 0, 0, k, 0, 0);
+    if (this.paper) { ctx.save(); this.paper(ctx, { print: true }); ctx.restore(); }
+    for (const s of this.visible()) drawStroke(ctx, s);
     return cv.toDataURL('image/png');
   }
 

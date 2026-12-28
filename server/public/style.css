@@ -407,3 +407,27 @@ body, .md { word-break: keep-all; }
 .login-local { display: flex; flex-direction: column; }
 .login-more { margin-top: 12px; }
 .login-more summary { cursor: pointer; color: var(--muted, #6b7280); }
+
+/* 받아쓰기 */
+.dict-box { margin: 12px 0; padding: 14px; border: 1px solid var(--line); border-radius: 14px; background: #fffbeb; display: flex; flex-direction: column; gap: 10px; }
+.dict-status { font-size: 1.1rem; font-weight: 600; }
+.dict-nums { display: flex; flex-wrap: wrap; gap: 6px; }
+.dict-num { width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--line); background: #fff; font-weight: 700; cursor: pointer; }
+.dict-num.on { background: #f59e0b; color: #fff; border-color: #f59e0b; }
+/* 서술형·논술 */
+.essay-info { margin: 8px 0; padding: 10px 12px; background: #f8fafc; border-radius: 10px; }
+.essay-info details { margin-top: 6px; }
+/* AI 채점 */
+.grade-history { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0; }
+.grade-history .chip { padding: 4px 10px; font-size: .82rem; }
+.grade-panel { display: flex; flex-direction: column; gap: 10px; }
+.grade-card { border-radius: 14px; padding: 14px 16px; border: 1px solid var(--line); background: #fff; }
+.grade-card.ok { border-color: #86efac; background: #f0fdf4; } .grade-card.mid { border-color: #fde68a; background: #fffbeb; } .grade-card.no { border-color: #fecaca; background: #fef2f2; }
+.grade-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.grade-score { font-size: 1.6rem; font-weight: 800; }
+.grade-rows { list-style: none; padding: 0; margin: 0 0 8px; display: flex; flex-direction: column; gap: 6px; }
+.grade-rows li { display: flex; gap: 8px; align-items: flex-start; padding: 6px 8px; border-radius: 8px; background: #ffffffaa; }
+.grade-rows li.no .written { color: var(--red); text-decoration: line-through; }
+.grade-rows .note { color: #92400e; }
+.grade-feedback { margin-top: 6px; }
+.grade-rows .gmark { flex: none; }

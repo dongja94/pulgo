@@ -5,6 +5,7 @@ import { db } from './db.js';
 import { clean, int, json } from './http.js';
 import {
   wbq, canEdit, readableWb, readableItem, currentOf, itemOut, createWorkbook, addItems, noteImagePath, exportWb, normalizeItem,
+  attemptImagePath, saveGrade, pendingGrades,
 } from './workbooks.js';
 import { addExplanation, aiq, questionImagePath } from './ai.js';
 import { wrongList } from './wrongnote.js';
@@ -23,11 +24,14 @@ const INSTRUCTIONS = `풀고(pulgo) 문제집 앱의 서버입니다. 사용자�
 - 단원 구성은 보통 개념 → 관련 문제 → (단원 끝) 종합테스트(section:"test") 순서입니다.
 - 듣기 문제(국어·영어 듣기평가): 문제·개념에 listen:{lang:"en"|"ko", script, plays} 를 넣으면 앱이 대본을 TTS 로 읽어 줍니다. 대본 줄마다 "M: …", "W: …"(또는 "남: …", "여: …", "A: …") 처럼 말하는 사람을 붙이면 목소리가 바뀝니다. 대본은 학생이 답을 낸 뒤에 보입니다. 본문에는 "대화를 듣고, 두 사람이 만날 장소로 알맞은 것은?" 처럼 지시문만 쓰세요. plays 는 들을 수 있는 횟수(기본 2, 0=제한 없음).
 - 읽기(발음) 문제: type:"speak", speak:{text:"읽을 문장", lang:"en", hide:false, pass:0.8}. 학생이 소리 내어 읽으면 음성 인식으로 맞힌 낱말 비율을 보고 pass 이상이면 정답입니다. hide:true 면 글을 숨기고 들려준 뒤 따라 말하게 합니다. 본문에는 "다음 문장을 소리 내어 읽어 보세요." 같은 지시문을 쓰세요.
+- 받아쓰기(초등 국어·영어): type:"dictation", dictation:{sentences:["문장1", …(최대 10개)], lang:"ko", repeat:2, gap:10}. 앱이 문장을 하나씩 번호와 함께 repeat 번 불러 주고 gap 초 기다렸다가 다음 문장으로 넘어갑니다. 학생은 칸 공책에 손글씨로 씁니다. 학년 수준에 맞는 받침·띄어쓰기·문장부호 연습 문장을 쓰세요. 본문에는 "잘 듣고 칸에 바르게 쓰세요." 같은 지시문만. 한 회차를 문제 하나로, 1회·2회… 처럼 여러 문제로 만드세요.
+- 서술형·논술: type:"essay", answer 에 모범 답안, rubric 에 채점 기준(항목별 배점), maxScore 에 배점(기본 10). 학생 답(타자·손글씨 노트)은 AI 가 채점합니다.
+- 채점 요청: 학생이 앱에서 받아쓰기·서술형을 제출하고 "AI 채점" 을 부탁하면 get_grading_requests 로 답안 그림(받아쓰기 칸 공책·노트)과 정답·채점 기준을 보고, submit_grade 로 점수·문장별 결과·피드백을 앱에 보내세요. 받아쓰기는 문장마다 맞춤법·띄어쓰기·받침·문장부호까지 정확히 같으면 맞음이고, 글씨를 알아볼 수 없으면 틀림으로 보고 note 에 적으세요. 점수는 (맞은 문장 수 / 문장 수) × 100 입니다. 피드백은 초등학생에게 다정하게, 틀린 낱말은 바른 글자로 알려 주세요.
 - 영어·국어 문제집에서는 학생이 단어를 눌러 뜻을 보고(영어는 해석·읽어 주기도) 할 수 있으니, 지문은 평범한 문장으로 쓰면 됩니다.
 - 그룹스터디 기록은 list_study_sessions → get_study_session 으로 읽고 save_session_summary 로 정리를 남깁니다.`;
 
 const SEC = { main: '본문', test: '종합테스트', extra: '추가문제' };
-const TYPE = { choice: '객관식', short: '단답형', essay: '서술형', speak: '소리 내어 읽기' };
+const TYPE = { choice: '객관식', short: '단답형', essay: '서술형·논술(AI 채점)', speak: '소리 내어 읽기', dictation: '받아쓰기(AI 채점)' };
 const fmtTime = (ms) => (ms ? new Date(ms + 9 * 3600 * 1000).toISOString().slice(0, 16).replace('T', ' ') : '');
 const parse = (s, d) => { try { return JSON.parse(s); } catch { return d; } };
 
@@ -38,7 +42,7 @@ const ITEM_SCHEMA = {
     section: { type: 'string', enum: ['main', 'test', 'extra'], description: 'main=본문(개념·관련문제), test=단원 종합테스트, extra=추가문제' },
     title: { type: 'string' },
     body: { type: 'string', description: '마크다운. 수식은 $...$ / $$...$$' },
-    type: { type: 'string', enum: ['choice', 'short', 'essay', 'speak'], description: 'speak=소리 내어 읽기(발음 확인, speak 필드 필요)' },
+    type: { type: 'string', enum: ['choice', 'short', 'essay', 'speak', 'dictation'], description: 'speak=소리 내어 읽기(speak 필드), dictation=받아쓰기(dictation 필드), essay=서술형·논술(rubric·maxScore, AI 채점)' },
     choices: { type: 'array', items: { type: 'string' }, description: '객관식 보기 (번호 없이)' },
     answer: { type: 'string', description: '객관식: 1부터 세는 번호, 단답형: 정답(여러 개는 |로), 서술형: 모범 답안' },
     explanation: { type: 'string', description: '해설 (마크다운)' },
@@ -48,6 +52,13 @@ const ITEM_SCHEMA = {
       properties: { lang: { type: 'string', enum: ['en', 'ko'] }, script: { type: 'string' }, plays: { type: 'integer', description: '들을 수 있는 횟수 (기본 2, 0=제한 없음)' } },
       required: ['script'],
     },
+    dictation: {
+      type: 'object', description: 'type 이 dictation 일 때: 불러 줄 문장 (한 회차에 최대 10개). 학생이 칸 공책에 손글씨로 받아쓰면 AI 가 채점',
+      properties: { sentences: { type: 'array', items: { type: 'string' }, description: '문장들 (최대 10개)' }, lang: { type: 'string', enum: ['ko', 'en'] }, repeat: { type: 'integer', description: '문장마다 읽어 주는 횟수 (1~3, 기본 2)' }, gap: { type: 'integer', description: '다음 문장까지 쓸 시간(초, 3~60, 기본 10)' } },
+      required: ['sentences'],
+    },
+    rubric: { type: 'string', description: '서술형·논술 채점 기준 (항목별 배점)' },
+    maxScore: { type: 'number', description: '서술형·논술 배점 (기본 10)' },
     speak: {
       type: 'object', description: 'type 이 speak 일 때: 소리 내어 읽을 글. 음성 인식으로 맞힌 낱말 비율이 pass 이상이면 정답',
       properties: { text: { type: 'string' }, lang: { type: 'string', enum: ['en', 'ko'] }, hide: { type: 'boolean', description: 'true 면 글을 숨기고 듣고 따라 말하기' }, pass: { type: 'number', description: '0~1, 기본 0.8' } },
@@ -63,6 +74,8 @@ export function itemText(it, { withAnswer = true } = {}) {
   const lines = [head, it.body];
   if (d.listen?.script) lines.push(`듣기 대본 (${d.listen.lang === 'ko' ? '한국어' : '영어'}, 학생은 듣기만 함):\n${d.listen.script}`);
   if (d.speak) lines.push(`소리 내어 읽을 글${d.speak.hide ? ' (숨기고 듣고 따라 말하기)' : ''}: ${d.speak.text}`);
+  if (d.dictation) lines.push(`받아쓰기 문장 (${d.dictation.sentences.length}개, 학생은 듣고 칸 공책에 손글씨로 씀):\n${d.dictation.sentences.map((x, i) => `  ${i + 1}. ${x}`).join('\n')}`);
+  if (d.type === 'essay') lines.push(`배점: ${d.maxScore || 10}점${d.rubric ? `\n채점 기준:\n${d.rubric}` : ''}`);
   if (it.kind === 'problem') {
     lines.push(`유형: ${TYPE[d.type] || d.type}`);
     if (d.choices?.length) lines.push(d.choices.map((c, i) => `  ${i + 1}) ${c}`).join('\n'));
@@ -120,6 +133,8 @@ export function mcpRoutes({ oauth }) {
         if (!it) return `${out[0]}\n지금 항목을 찾을 수 없습니다. get_workbook 으로 목차를 보세요.`;
         out.push('', itemText(it), '');
         if (it.kind === 'problem') out.push(attemptsText(auth.user.id, it.id));
+        const gp = pendingGrades(auth.user.id).filter((x) => x.item_id === it.id);
+        if (gp.length) out.push(`\n채점 요청이 있습니다 (attempt_id ${gp[0].id}): get_grading_requests 로 답안을 보고 submit_grade 로 점수를 보내세요.`);
         const note = wbq.note.get(auth.user.id, it.id);
         if (note?.typed) out.push(`학생이 타자로 쓴 메모: ${note.typed}`);
         const pend = aiq.pendingAi.all(auth.user.id).filter((x) => x.item_id === it.id);
@@ -128,6 +143,59 @@ export function mcpRoutes({ oauth }) {
         const img = note?.has_image ? imageBlock(noteImagePath(auth.user.id, it.id)) : null;
         if (img) content.push({ type: 'text', text: '아래는 학생의 풀이 노트(S펜 손글씨)입니다.' }, img);
         return { content };
+      },
+    },
+
+    get_grading_requests: {
+      description: '학생이 앱에서 "AI 채점" 을 부탁한 받아쓰기·서술형(논술) 답안: 문제·정답(받아쓰기 문장)·채점 기준, 학생이 타자로 쓴 답, 답안 그림(받아쓰기 칸 공책 또는 손글씨 노트). 채점한 뒤 submit_grade 로 보내세요.',
+      inputSchema: { type: 'object', properties: { attempt_id: { type: 'integer', description: '특정 제출 기록 (없으면 채점을 기다리는 것들)' } } },
+      annotations: { title: '채점 요청', readOnlyHint: true },
+      run(auth, a) {
+        let list = pendingGrades(auth.user.id);
+        const want = int(a.attempt_id);
+        if (want) {
+          const one = wbq.attempt.get(want);
+          if (!one || one.user_id !== auth.user.id) err(`제출 기록 ${want} 이(가) 없습니다.`);
+          list = [one];
+        }
+        if (!list.length) return '채점을 기다리는 답안이 없습니다. 학생이 앱에서 받아쓰기·서술형을 제출하고 "AI 채점" 을 눌러야 합니다.';
+        const content = [];
+        for (const x of list.slice(0, 3)) {
+          const it = wbq.item.get(x.item_id);
+          const d = parse(it?.data, {});
+          const how = d.type === 'dictation'
+            ? `채점 방법: 그림의 번호 칸 줄마다 학생이 쓴 글을 읽고 정답 문장과 비교하세요 (맞춤법·띄어쓰기·받침·문장부호). submit_grade(attempt_id=${x.id}, score=맞은 문장 수/${d.dictation?.sentences.length || 0}×100, max_score=100, results=[{n, ok, written, answer, note}…], feedback)`
+            : `채점 방법: 채점 기준에 따라 ${d.maxScore || 10}점 만점으로 매기고, 잘한 점·고칠 점을 feedback 에 쓰세요. submit_grade(attempt_id=${x.id}, score, max_score=${d.maxScore || 10}, feedback)`;
+          content.push({ type: 'text', text: `제출 기록 ${x.id} (${fmtTime(x.created_at)})\n${it ? itemText(it) : '(문제 정보 없음)'}${x.answer ? `\n학생이 타자로 쓴 답:\n${x.answer}` : ''}\n${how}` });
+          const img = x.has_image ? imageBlock(attemptImagePath(x.id)) : null;
+          if (img) content.push({ type: 'text', text: `제출 기록 ${x.id} 의 답안 그림 (${d.type === 'dictation' ? '받아쓰기 칸 공책, 줄 앞 숫자가 문장 번호' : '손글씨 노트'}):` }, img);
+          else if (d.type === 'dictation') content.push({ type: 'text', text: '(답안 그림이 없습니다)' });
+        }
+        if (list.length > 3) content.push({ type: 'text', text: `그 밖에 ${list.length - 3}개가 더 있습니다.` });
+        return { content };
+      },
+    },
+
+    submit_grade: {
+      description: '받아쓰기·서술형(논술) 채점 결과를 학생의 앱으로 보낸다 (점수, 문장별 결과, 피드백). 받아쓰기는 다 맞으면 정답, 하나라도 틀리면 오답노트에 담긴다.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          attempt_id: { type: 'integer', description: 'get_grading_requests 의 제출 기록 번호' },
+          score: { type: 'number' },
+          max_score: { type: 'number', description: '만점 (받아쓰기 100, 서술형은 문제의 배점)' },
+          feedback: { type: 'string', description: '학생에게 보여 줄 피드백 (마크다운). 잘한 점과 고칠 점' },
+          results: {
+            type: 'array', description: '받아쓰기: 문장마다 하나',
+            items: { type: 'object', properties: { n: { type: 'integer', description: '문장 번호 (1부터)' }, ok: { type: 'boolean' }, written: { type: 'string', description: '학생이 쓴 글 (읽은 그대로)' }, answer: { type: 'string', description: '정답 문장' }, note: { type: 'string', description: '틀린 곳 설명 (예: "읽어요 → 일거요" 받침)' } }, required: ['n', 'ok'] },
+          },
+        },
+        required: ['attempt_id', 'score'],
+      },
+      annotations: { title: '채점 결과 보내기', readOnlyHint: false, destructiveHint: false },
+      run(auth, a) {
+        const g = guard(() => saveGrade(auth.user.id, a.attempt_id, { score: a.score, maxScore: a.max_score, feedback: a.feedback, results: a.results }, auth.client || 'Claude'));
+        return `앱으로 채점 결과를 보냈습니다: ${g.score} / ${g.maxScore}점.`;
       },
     },
 

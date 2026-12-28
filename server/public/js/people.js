@@ -2,6 +2,7 @@
 import { get, post, put, del, bus, session } from './api.js';
 import { h, clear, toast, modal, fmtTime, fmtDur, confirmBox, debounce } from './util.js';
 import { mdEl, mdInline } from './md.js';
+import { gradeCard } from './dictation.js';
 import { InkCanvas, inkToolbar } from './ink.js';
 import { call } from './rtc.js';
 import { state, go, loadFriends, userPicker } from './app.js';
@@ -112,7 +113,7 @@ export async function viewRecords(el) {
       h('span', { class: 'big-icon', text: a.correct === 1 ? '⭕' : a.correct === 0 ? '❌' : '✍️' }),
       h('div', { class: 'grow' },
         h('div', {}, h('strong', { text: a.item_title }), a.room_id ? h('span', { class: 'badge', text: '👥 스터디' }) : null),
-        h('div', { class: 'muted small', text: `${a.workbook_title} › ${a.unit_title} · 답 "${a.answer}" · ${fmtTime(a.created_at)}${a.duration_ms ? ` · ${fmtDur(a.duration_ms)}` : ''}` })),
+        h('div', { class: 'muted small', text: `${a.workbook_title} › ${a.unit_title}${a.answer ? ` · 답 "${a.answer.slice(0, 40)}"` : ''}${a.graded_at ? ` · 🤖 ${a.score} / ${a.max_score}점` : a.grade_requested_at ? ' · 채점 기다리는 중' : ''} · ${fmtTime(a.created_at)}${a.duration_ms ? ` · ${fmtDur(a.duration_ms)}` : ''}` })),
       a.has_strokes ? h('button', { class: 'btn small', text: '▶ 풀이 보기', onclick: () => showAttempt(a.id) }) : null,
       h('button', { class: 'btn small', text: '다시 풀기', onclick: () => go(`#/s/${a.workbook_id}/${a.item_id}`) })));
   }
@@ -125,7 +126,8 @@ async function showAttempt(id) {
   const { box, ink } = replayBox(a.strokes);
   modal(`${a.correct === 1 ? '⭕' : a.correct === 0 ? '❌' : '✍️'} ${a.item_title}`, h('div', { class: 'solution-view' },
     itemSnapshotEl(r.item),
-    h('p', {}, h('strong', { text: '내 답: ' }), a.answer, h('span', { class: 'muted', text: ` (정답: ${String(r.item.answer || '').split('|')[0]})` })),
+    r.grade ? gradeCard(r.grade, { item: r.item })
+      : h('p', {}, h('strong', { text: '내 답: ' }), a.answer, h('span', { class: 'muted', text: ` (정답: ${String(r.item.answer || '').split('|')[0]})` })),
     box), [
     { label: '📤 이 풀이 공유', onClick: () => { shareSolutionDialog({ itemId: a.item_id, title: a.item_title, strokes: a.strokes }); } },
     { label: '닫기', kind: 'primary' },
