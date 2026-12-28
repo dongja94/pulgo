@@ -58,6 +58,24 @@ class MainActivity : ComponentActivity() {
 
     private val notifPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
+    // 음성 인식용 마이크 권한
+    val voice by lazy { Voice(this) }
+    private var micWaiters = mutableListOf<(Boolean) -> Unit>()
+    private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        val w = micWaiters.toList(); micWaiters.clear(); w.forEach { it(ok) }
+    }
+    fun withMicPermission(then: (Boolean) -> Unit) {
+        if (has(Manifest.permission.RECORD_AUDIO)) { then(true); return }
+        micWaiters += then
+        if (micWaiters.size == 1) micPermission.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    /** 웹에 알린다: window.pulgoNativeEvent(type, id, payload) */
+    fun jsEvent(type: String, id: String, payload: String?) {
+        if (!::web.isInitialized) return
+        web.evaluateJavascript("window.pulgoNativeEvent && window.pulgoNativeEvent(${jsString(type)}, ${jsString(id)}, ${if (payload == null) "null" else jsString(payload)})", null)
+    }
+
     private fun has(p: String) = ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -130,7 +148,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() { super.onResume(); Notifier.foreground = true; web.onResume() }
     override fun onPause() { super.onPause(); Notifier.foreground = false; CookieManager.getInstance().flush() }
-    override fun onDestroy() { web.destroy(); super.onDestroy() }
+    override fun onDestroy() { voice.destroy(); web.destroy(); super.onDestroy() }
 
     fun openExternal(url: String) {
         try {
@@ -199,6 +217,9 @@ class MainActivity : ComponentActivity() {
                 '"' -> sb.append("\\\"")
                 '\\' -> sb.append("\\\\")
                 '\n' -> sb.append("\\n")
+                '\r' -> sb.append("\\r")
+                '\u2028' -> sb.append("\\u2028")
+                '\u2029' -> sb.append("\\u2029")
                 '<' -> sb.append("\\u003c")
                 else -> sb.append(c)
             }

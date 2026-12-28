@@ -7,11 +7,12 @@ import { fail, clean, int, readRaw } from './http.js';
 import { userByName } from './auth.js';
 import { live } from './live.js';
 import { postMessage } from './social.js';
+import { compare, DEFAULT_PASS } from '../public/js/score.js';
 
 const VIS = ['private', 'users', 'public'];
 const KINDS = ['concept', 'problem'];
 const SECTIONS = ['main', 'test', 'extra'];
-const TYPES = ['choice', 'short', 'essay'];
+const TYPES = ['choice', 'short', 'essay', 'speak']; // speak: 소리 내어 읽기 (발음 확인)
 const MAX_BODY = 30_000;
 
 const WB_COLS = 'w.*, u.username AS owner, u.name AS owner_name';
@@ -21,9 +22,16 @@ const q = {
   shared: db.prepare(`SELECT ${WB_COLS} FROM workbooks w JOIN users u ON u.id = w.owner_id
     WHERE w.owner_id != :u AND (
       (w.visibility = 'users' AND EXISTS (SELECT 1 FROM workbook_shares s WHERE s.workbook_id = w.id AND s.user_id = :u))
-      OR EXISTS (SELECT 1 FROM library l WHERE l.workbook_id = w.id AND l.user_id = :u AND w.visibility != 'private')
       OR EXISTS (SELECT 1 FROM rooms r JOIN room_members m ON m.room_id = r.id WHERE r.workbook_id = w.id AND m.user_id = :u))
     ORDER BY w.updated_at DESC`),
+  // 받은 문제집: 받기(library) 한 것 중 아직 볼 수 있는 것. 최근에 푼 순
+  library: db.prepare(`SELECT ${WB_COLS} FROM library l JOIN workbooks w ON w.id = l.workbook_id JOIN users u ON u.id = w.owner_id
+    WHERE l.user_id = :u AND w.owner_id != :u AND (w.visibility = 'public'
+      OR (w.visibility = 'users' AND EXISTS (SELECT 1 FROM workbook_shares s WHERE s.workbook_id = w.id AND s.user_id = :u))
+      OR EXISTS (SELECT 1 FROM rooms r JOIN room_members m ON m.room_id = r.id WHERE r.workbook_id = w.id AND m.user_id = :u))
+    ORDER BY COALESCE((SELECT p.updated_at FROM positions p WHERE p.user_id = :u AND p.workbook_id = w.id), l.created_at) DESC`),
+  progress: db.prepare(`SELECT COUNT(DISTINCT a.item_id) AS tried, COUNT(DISTINCT CASE WHEN a.correct = 1 THEN a.item_id END) AS solved
+    FROM attempts a JOIN items i ON i.id = a.item_id JOIN units n ON n.id = i.unit_id WHERE a.user_id = ? AND n.workbook_id = ?`),
   publicList: db.prepare(`SELECT ${WB_COLS} FROM workbooks w JOIN users u ON u.id = w.owner_id WHERE w.visibility = 'public' ORDER BY w.updated_at DESC LIMIT 300`),
   isShared: db.prepare('SELECT 1 FROM workbook_shares WHERE workbook_id = ? AND user_id = ?'),
   inRoom: db.prepare('SELECT 1 FROM rooms r JOIN room_members m ON m.room_id = r.id WHERE r.workbook_id = ? AND m.user_id = ? LIMIT 1'),
@@ -137,6 +145,26 @@ function unitOf(auth, id, edit) {
 // ---------- 항목 정리 ----------
 const parse = (s, d) => { try { return JSON.parse(s); } catch { return d; } };
 
+const LANGS = ['en', 'ko'];
+// 듣기: 대본을 TTS 로 읽어 준다 (audio 가 있으면 그 파일). "A: …" 처럼 말하는 사람을 적으면 목소리를 바꾼다
+function normListen(x) {
+  if (!x) return null;
+  const v = typeof x === 'string' ? { script: x } : x;
+  const script = String(v.script ?? v.text ?? '').slice(0, 8000).trim();
+  const audio = typeof v.audio === 'string' && /^(\/assets\/|https:\/\/)/.test(v.audio) ? v.audio.slice(0, 500) : '';
+  if (!script && !audio) return null;
+  const plays = Number.isFinite(Number(v.plays)) ? Math.max(0, Math.min(9, Math.trunc(Number(v.plays)))) : 2;
+  return { lang: LANGS.includes(v.lang) ? v.lang : (/[가-힣]/.test(script) && !/[a-z]{3,}/i.test(script.replace(/^[A-Z가-힣]{1,4}\s*:/gm, '')) ? 'ko' : 'en'), script, audio, plays };
+}
+// 읽기(말하기): text 를 소리 내어 읽으면 음성 인식으로 맞춘 비율을 본다. hide 면 글을 숨기고 듣고 따라 말하기
+function normSpeak(x, fallback) {
+  const v = x && typeof x === 'object' ? x : { text: typeof x === 'string' ? x : fallback };
+  const text = String(v.text ?? fallback ?? '').slice(0, 2000).trim();
+  if (!text) return null;
+  const pass = Number(v.pass);
+  return { lang: LANGS.includes(v.lang) ? v.lang : (/[가-힣]/.test(text) ? 'ko' : 'en'), text, hide: !!v.hide, pass: pass > 0 && pass <= 1 ? pass : DEFAULT_PASS };
+}
+
 // AI·가져오기 입력을 저장 형식으로. 문제 필드는 item.data 안이나 item 바로 아래 둘 다 받는다
 export function normalizeItem(x = {}) {
   const kind = KINDS.includes(x.kind) ? x.kind : (x.choices || x.answer !== undefined || x.type ? 'problem' : 'concept');
@@ -144,9 +172,12 @@ export function normalizeItem(x = {}) {
   if (kind === 'concept' && section === 'test') section = 'main';
   const src = { ...(x.data && typeof x.data === 'object' ? x.data : {}), ...x };
   const out = { kind, section, title: clean(x.title, 200), body: String(x.body ?? x.content ?? x.question ?? '').slice(0, MAX_BODY), data: {} };
+  const listen = normListen(src.listen);
+  if (listen) out.data.listen = listen;
   if (kind === 'problem') {
     const choices = Array.isArray(src.choices) ? src.choices.map((c) => String(c).slice(0, 2000)).slice(0, 10) : [];
-    const type = TYPES.includes(src.type) ? src.type : (choices.length ? 'choice' : 'short');
+    const type = TYPES.includes(src.type) ? src.type : src.speak ? 'speak' : (choices.length ? 'choice' : 'short');
+    const speak = type === 'speak' ? normSpeak(src.speak, src.answer) : null;
     let answer = src.answer;
     if (Array.isArray(answer)) answer = answer.join('|');
     answer = String(answer ?? '').slice(0, 5000);
@@ -160,8 +191,11 @@ export function normalizeItem(x = {}) {
       }
       answer = answer.trim();
     }
+    if (speak) answer = speak.text;
     out.data = {
-      type, choices: type === 'choice' ? choices : [], answer,
+      ...out.data,
+      ...(speak ? { speak } : {}),
+      type: type === 'speak' && !speak ? 'short' : type, choices: type === 'choice' ? choices : [], answer,
       explanation: String(src.explanation ?? src.solution ?? '').slice(0, MAX_BODY),
       hints: Array.isArray(src.hints) ? src.hints.map((h) => String(h).slice(0, 2000)).slice(0, 5) : [],
     };
@@ -175,6 +209,7 @@ export function grade(data, answer) {
   if (data.type === 'essay') return null;
   const a = String(answer ?? '').trim();
   if (!a) return 0;
+  if (data.type === 'speak') return compare(data.speak?.text || data.answer, a).score >= (data.speak?.pass || DEFAULT_PASS) ? 1 : 0;
   if (data.type === 'choice') return Number(a) === Number(data.answer) ? 1 : 0;
   const ok = String(data.answer || '').split('|').some((x) => {
     const want = normAns(x);
@@ -194,8 +229,10 @@ export function itemOut(it, full) {
     id: it.id, unitId: it.unit_id, kind: it.kind, section: it.section, title: it.title, body: it.body,
     personal: !!it.personal_user_id, similarTo: it.similar_to, author: it.author, updatedAt: it.updated_at,
   };
+  if (data.listen) o.listen = data.listen; // 대본은 TTS 로 읽어야 해서 보낸다 (화면에는 제출한 뒤에 보여 준다)
   if (it.kind === 'problem') {
     o.type = data.type;
+    if (data.speak) o.speak = data.speak;
     o.choices = data.choices || [];
     o.hintCount = (data.hints || []).length;
     if (full) { o.answer = data.answer; o.explanation = data.explanation; o.hints = data.hints || []; }
@@ -213,6 +250,7 @@ export function wbOut(w, auth) {
     sharedWith: edit ? q.sharesOf.all(w.id).map((r) => r.username) : undefined,
     sharedUsers: edit ? q.sharesOf.all(w.id).map((r) => ({ username: r.username, name: r.name || r.username, role: r.role })) : undefined,
     inLibrary: uid ? !!q.inLibrary.get(uid, w.id) : false,
+    progress: uid ? q.progress.get(uid, w.id) : null,
     counts: q.counts.get({ w: w.id }),
     position: uid ? posOut(q.pos.get(uid, w.id)) : null,
   };
@@ -286,6 +324,8 @@ export function exportWb(w, auth) {
       items: q.itemsOfUnit.all(u.id, 0).map((it) => {
         const d = parse(it.data, {});
         const o = { kind: it.kind, section: it.section, title: it.title, body: it.body };
+        if (d.listen) o.listen = d.listen;
+        if (d.speak) o.speak = d.speak;
         if (it.kind === 'problem') Object.assign(o, { type: d.type, choices: d.choices, hints: d.hints }, full || w.visibility === 'public' ? { answer: d.answer, explanation: d.explanation } : {});
         return o;
       }),
@@ -327,6 +367,7 @@ export function workbookRoutes(r) {
     if (scope === 'public') list = q.publicList.all();
     else if (!c.auth) fail(401, '로그인이 필요합니다');
     else if (scope === 'shared') list = q.shared.all({ u: uid });
+    else if (scope === 'library') list = q.library.all({ u: uid });
     else list = q.mine.all(uid);
     return { workbooks: list.map((w) => wbOut(w, c.auth)) };
   }, { optional: true });
@@ -374,6 +415,7 @@ export function workbookRoutes(r) {
 
   r.post('/api/workbooks/:id/library', (c) => {
     const w = readableWb(c.auth, c.p.id);
+    if (w.owner_id === c.auth.user.id) fail(400, '내 문제집은 이미 서재에 있어요');
     q.addLibrary.run(c.auth.user.id, w.id, now());
     return { ok: true };
   });
@@ -587,7 +629,8 @@ export function workbookRoutes(r) {
     const correct = grade(d, answer);
     const strokes = JSON.stringify(Array.isArray(b.strokes) ? b.strokes : []);
     const id = Number(q.insertAttempt.run(c.auth.user.id, it.id, answer, correct, strokes, Math.max(0, int(b.durationMs, 0)), int(b.roomId), now()).lastInsertRowid);
-    return { attemptId: id, correct, answer: d.answer, explanation: d.explanation, type: d.type };
+    const score = d.type === 'speak' ? compare(d.speak?.text || d.answer, answer).score : undefined;
+    return { attemptId: id, correct, score, answer: d.answer, explanation: d.explanation, type: d.type };
   });
   r.get('/api/attempts', (c) => {
     const s = c.url.searchParams;

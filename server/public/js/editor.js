@@ -101,9 +101,32 @@ export async function viewEditor(el, { id }) {
     h('div', { class: 'field' }, h('div', { class: 'row' }, h('span', { text: item.kind === 'concept' ? '설명' : '문제' }), h('span', { class: 'grow' }), imgBtn), body),
     h('div', { class: 'field' }, h('span', { class: 'muted small', text: '미리보기' }), preview));
 
+    // 듣기 (선택): 대본을 TTS 로 읽어 준다
+    const L = item.listen || {};
+    const lLang = h('select', {}, [['en', '영어'], ['ko', '한국어']].map(([v, l]) => h('option', { value: v, text: l, selected: (L.lang || 'en') === v })));
+    const lPlays = h('select', {}, [['1', '1번'], ['2', '2번'], ['3', '3번'], ['0', '제한 없음']].map(([v, l]) => h('option', { value: v, text: l, selected: String(L.plays ?? 2) === v })));
+    const lScript = h('textarea', { rows: 5, value: L.script || '', placeholder: '대본. 말하는 사람이 여럿이면 줄마다 이름을 붙여요 (목소리가 바뀝니다)\nM: Where are you going?\nW: I\'m going to the library.' });
+    const lPreview = h('button', { class: 'btn small', text: '▶ 미리 듣기', onclick: async () => {
+      const { playScript, stopSpeaking } = await import('./speech.js');
+      if (lPreview.dataset.on) { stopSpeaking(); delete lPreview.dataset.on; lPreview.textContent = '▶ 미리 듣기'; return; }
+      lPreview.dataset.on = '1'; lPreview.textContent = '⏹ 멈추기';
+      await playScript(lScript.value, { lang: lLang.value, isStopped: () => !lPreview.dataset.on });
+      delete lPreview.dataset.on; lPreview.textContent = '▶ 미리 듣기';
+    } });
+    form.append(h('details', { class: 'ed-listen', open: !!L.script },
+      h('summary', { text: '🎧 듣기 (선택) — 대본을 읽어 주는 듣기 문제' }),
+      h('div', { class: 'row wrap' }, h('label', { class: 'field' }, '언어', lLang), item.kind === 'problem' ? h('label', { class: 'field' }, '들을 수 있는 횟수', lPlays) : null, lPreview),
+      h('label', { class: 'field' }, '대본 (학생에게는 답을 낸 뒤에 보여요)', lScript)));
+    const getListen = () => ({ listen: lScript.value.trim() ? { lang: lLang.value, plays: Number(lPlays.value), script: lScript.value, audio: L.audio || '' } : (L.audio ? L : null) });
+
     let getProblem = () => ({});
     if (item.kind === 'problem') {
-      const type = h('select', {}, [['choice', '객관식'], ['short', '단답형'], ['essay', '서술형']].map(([v, l]) => h('option', { value: v, text: l, selected: item.type === v })));
+      const type = h('select', {}, [['choice', '객관식'], ['short', '단답형'], ['essay', '서술형'], ['speak', '🎤 읽기 (소리 내어 읽고 발음 확인)']].map(([v, l]) => h('option', { value: v, text: l, selected: item.type === v })));
+      const S = item.speak || {};
+      const sText = h('textarea', { rows: 3, value: S.text || '', placeholder: '소리 내어 읽을 글 (예: I usually get up at seven.)' });
+      const sLang = h('select', {}, [['en', '영어'], ['ko', '한국어']].map(([v, l]) => h('option', { value: v, text: l, selected: (S.lang || 'en') === v })));
+      const sHide = h('input', { type: 'checkbox', checked: !!S.hide });
+      const sPass = h('select', {}, [['0.6', '60%'], ['0.7', '70%'], ['0.8', '80%'], ['0.9', '90%']].map(([v, l]) => h('option', { value: v, text: l, selected: Number(v) === (S.pass || 0.8) })));
       const choiceBox = h('div', { class: 'ed-choices' });
       let choices = [...(item.choices || [])];
       const answerBox = h('div');
@@ -122,7 +145,13 @@ export async function viewEditor(el, { id }) {
         const prev = answerEl ? answerEl.value : item.answer;
         clear(answerBox);
         if (type.value === 'choice') answerEl = h('select', {}, choices.map((_, i) => h('option', { value: String(i + 1), text: `${'①②③④⑤⑥⑦⑧⑨⑩'[i]} 번`, selected: String(i + 1) === String(prev) })));
-        else if (type.value === 'short') answerEl = h('input', { value: prev || '', placeholder: '정답 (여러 표현을 인정하려면 | 로: 3|셋|3개)' });
+        else if (type.value === 'speak') {
+          answerEl = sText;
+          answerBox.append(h('label', { class: 'field' }, '읽을 글', sText),
+            h('div', { class: 'row wrap' }, h('label', { class: 'field' }, '언어', sLang), h('label', { class: 'field' }, '맞힌 낱말이 이만큼이면 통과', sPass)),
+            h('label', { class: 'check' }, sHide, '글을 숨기고 듣고 따라 말하기'));
+          return;
+        } else if (type.value === 'short') answerEl = h('input', { value: prev || '', placeholder: '정답 (여러 표현을 인정하려면 | 로: 3|셋|3개)' });
         else answerEl = h('textarea', { rows: 3, value: prev || '', placeholder: '모범 답안' });
         answerBox.append(h('label', { class: 'field' }, '정답', answerEl));
       };
@@ -132,13 +161,14 @@ export async function viewEditor(el, { id }) {
       form.append(h('label', { class: 'field' }, '유형', type), choiceBox, answerBox,
         h('label', { class: 'field' }, '해설', explanation), h('label', { class: 'field' }, '힌트', hints));
       getProblem = () => ({
+        ...(type.value === 'speak' ? { speak: { text: sText.value, lang: sLang.value, hide: sHide.checked, pass: Number(sPass.value) } } : { speak: null }),
         type: type.value, choices: type.value === 'choice' ? choices.map((c) => c.trim()).filter(Boolean) : [],
         answer: answerEl.value, explanation: explanation.value, hints: hints.value.split('\n').map((x) => x.trim()).filter(Boolean), section: section.value,
       });
     }
     form.append(h('div', { class: 'row' }, h('button', { class: 'btn primary big', text: '저장', onclick: async () => {
       try {
-        await patch(`/api/items/${item.id}`, { title: title.value, body: body.value, ...getProblem() });
+        await patch(`/api/items/${item.id}`, { title: title.value, body: body.value, ...getListen(), ...getProblem() });
         toast('저장했어요');
         reload();
       } catch (e) { toast(e.message, { kind: 'error' }); }

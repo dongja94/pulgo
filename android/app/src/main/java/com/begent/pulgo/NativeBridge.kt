@@ -40,6 +40,19 @@ class NativeBridge(private val act: MainActivity) {
         Notifier.show(act, title, body)
     }
 
+    // ----- 읽어 주기·음성 인식 (결과는 window.pulgoNativeEvent 로) -----
+    @JavascriptInterface
+    fun speak(text: String, lang: String, rate: Double, pitch: Double, id: String) = act.voice.speak(text, lang, rate, pitch, id)
+
+    @JavascriptInterface
+    fun stopSpeak() = act.voice.stopSpeak()
+
+    @JavascriptInterface
+    fun listen(lang: String, id: String) = act.voice.listen(lang, id)
+
+    @JavascriptInterface
+    fun stopListen() = act.voice.stopListen()
+
     @JavascriptInterface
     fun getToken(): String = prefs.getString("token", "") ?: ""
 

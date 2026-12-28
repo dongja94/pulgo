@@ -331,3 +331,60 @@ code.token { display: block; word-break: break-all; background: #f8fafc; padding
 body, .md { word-break: keep-all; }
 .md th, .md td { min-width: 3.2em; }
 .ed-form:empty::before { content: "왼쪽에서 항목을 고르거나 + 개념 / + 문제 로 새로 추가하세요."; color: var(--muted); display: block; padding: 40px 0; text-align: center; }
+
+/* 서재·문제집 찾기 */
+.shelf-filter { max-width: 240px; min-height: 40px; }
+.notice-bar { display: block; margin-top: 10px; padding: 10px 14px; border-radius: 10px; background: #fff7ed; color: #9a3412; border: 1px solid #fed7aa; }
+.notice-bar:hover { border-color: #fb923c; }
+.wb-info { position: relative; }
+.mini-progress { height: 6px; background: #f1f5f9; border-radius: 99px; overflow: hidden; margin-top: 4px; }
+.mini-progress > div { height: 100%; background: var(--brand); border-radius: 99px; }
+.wb-get { align-self: flex-start; margin-top: 6px; }
+
+/* 오답노트 */
+.queue-bar { display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: #fef2f2; border-bottom: 1px solid #fecaca; color: #991b1b; font-weight: 600; }
+.queue-bar[hidden] { display: none; }
+.wn-list { display: flex; flex-direction: column; gap: 12px; margin-top: 8px; }
+.wn-card { background: #fff; border-radius: var(--r); padding: 14px 18px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 8px; }
+.wn-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.wn-my { margin: 0; } .wrong-ans { color: var(--red); font-weight: 600; text-decoration: line-through; text-decoration-thickness: 1px; }
+.wn-answer { background: var(--brand-l); border-radius: 10px; padding: 10px 14px; } .wn-answer[hidden] { display: none; }
+.wn-memo textarea { width: 100%; resize: vertical; }
+.wn-memo .chips { margin: 0 0 4px; } .wn-memo .chip { padding: 4px 10px; font-size: .82rem; }
+
+/* 학년·과목 고르기 */
+.filter-rows { display: flex; flex-direction: column; gap: 2px; margin-top: 10px; }
+.filter-rows .chips { align-items: center; margin: 2px 0; }
+.filter-rows .chips.sub { padding-left: 0; }
+.filter-label { width: 40px; font-size: .85rem; color: var(--muted); font-weight: 600; }
+.filter-sep { color: var(--muted); padding: 0 2px; }
+.chip-n { margin-left: 5px; font-size: .75rem; opacity: .65; }
+.chip.on .chip-n { opacity: .9; }
+.filter-reset { align-self: flex-start; margin-top: 4px; }
+
+/* 영어·국어: 단어 뜻·해석·읽어 주기·듣기·읽기 */
+.lang-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 4px 0 10px; }
+.btn.on { background: var(--brand-l); border-color: var(--brand); color: var(--brand-d); }
+.small-select { min-height: 32px; padding: 2px 6px; font-size: .85rem; width: auto; }
+.dict-pop { position: fixed; z-index: 60; background: #fff; border-radius: 12px; box-shadow: 0 10px 30px rgba(15,23,42,.22); border: 1px solid var(--line); padding: 10px 14px; max-height: 60vh; overflow: auto; }
+.dict-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.dict-word { font-size: 1.15rem; } .dict-ph { margin-left: 2px; }
+.dict-sense { margin: 4px 0; line-height: 1.5; } .dict-defs { margin: 2px 0 2px 18px; padding: 0; }
+.dict-more summary { cursor: pointer; color: var(--muted); font-size: .85rem; margin-top: 6px; }
+.dict-def { margin: 6px 0; font-size: .9rem; }
+.dict-sent { border-top: 1px dashed var(--line); margin-top: 8px; padding-top: 6px; } .dict-tr { margin-top: 2px; }
+.dict-src { margin-top: 6px; text-align: right; }
+.tr-line { display: block; color: var(--blue); font-size: .92em; margin-top: 2px; }
+.reading { background: #fef9c3; border-radius: 4px; }
+[data-lang="en"] .item-body, [data-lang="ko"] .item-body { cursor: text; }
+.listen-card { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 12px; padding: 12px 14px; margin: 8px 0 12px; display: flex; flex-direction: column; gap: 8px; }
+.listen-head { display: flex; align-items: center; gap: 6px; } .listen-icon { font-size: 1.4rem; }
+.listen-script { background: #f8fafc; border-radius: 10px; padding: 10px 14px; margin: 8px 0; } .listen-script p { margin: 4px 0; }
+.speak-box { display: flex; flex-direction: column; gap: 10px; }
+.speak-target { font-size: 1.35rem; line-height: 1.9; background: #fff; border: 2px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+.speak-target.hidden-text { font-size: 1rem; color: var(--muted); }
+.sp-word { border-radius: 4px; padding: 0 1px; cursor: pointer; }
+.sp-word.ok { color: var(--brand-d); background: #ecfdf5; } .sp-word.bad { color: var(--red); background: #fef2f2; text-decoration: underline wavy; text-decoration-thickness: 1px; }
+.speak-heard { min-height: 1.4em; }
+.btn.rec { background: var(--red); border-color: var(--red); animation: pulse 1.2s infinite; }
+@keyframes pulse { 50% { opacity: .75; } }

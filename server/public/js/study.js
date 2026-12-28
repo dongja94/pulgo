@@ -4,11 +4,14 @@ import { h, clear, toast, modal, fmtTime, debounce, deviceName } from './util.js
 import { md, mdEl, mdInline } from './md.js';
 import { InkCanvas, inkToolbar } from './ink.js';
 import { aiConf, sendToClaude, connectorPrompt, explainWithApi, makeProblemsWithApi, problemText } from './ai.js';
-import { state, go, loadFriends, userPicker } from './app.js';
+import { state, go, loadFriends, userPicker, subjectGroup } from './app.js';
+import { attachLookup, toggleTranslation, readAloud, stopReading, closePopup } from './lookup.js';
+import { speak, stopSpeaking, playScript, parseScript, canListen, listen, stopListening, listenUnavailableReason } from './speech.js';
+import { compare } from './score.js';
 import { openSolution, shareSolutionDialog } from './people.js';
 
 const SEC_LABEL = { main: '', test: '🏁 종합테스트', extra: '✨ 추가문제' };
-const TYPE_LABEL = { choice: '객관식', short: '단답형', essay: '서술형' };
+const TYPE_LABEL = { choice: '객관식', short: '단답형', essay: '서술형', speak: '🎤 읽기' };
 
 // 문제집의 항목을 보여 줄 순서로: 단원마다 본문 → 종합테스트 → 추가문제
 export function flatten(wb) {
@@ -81,8 +84,37 @@ export async function viewStudy(el, { wbId, itemId }) {
   const prevBtn = h('button', { class: 'btn', text: '◀ 이전', onclick: () => move(-1) });
   const nextBtn = h('button', { class: 'btn primary', text: '다음 ▶', onclick: () => move(1) });
   const bottom = h('div', { class: 'study-bottom' }, prevBtn, h('span', { class: 'grow' }), nextBtn);
-  el.append(h('div', { class: 'study' }, top, main, bottom, outline, side));
+  const queueBar = h('div', { class: 'queue-bar', hidden: true });
+  el.append(h('div', { class: 'study' }, top, queueBar, main, bottom, outline, side));
+
+  // ----- 오답노트에서 '다시 풀기' 로 들어온 경우: 오답을 차례로 (다른 문제집으로도 넘어감) -----
+  const queue = () => { try { return JSON.parse(sessionStorage.getItem('pulgo.queue') || 'null'); } catch { return null; } };
+  const queuePos = () => { const qq = queue(); return qq ? qq.list.findIndex((x) => x.w === wb.id && x.i === item.id) : -1; };
+  function nextInQueue() {
+    const qq = queue();
+    const k = queuePos();
+    const nx = qq?.list[k + 1];
+    if (!nx) { sessionStorage.removeItem('pulgo.queue'); toast('오답을 다 풀었어요! 👏'); go('#/wrong'); return; }
+    if (nx.w === wb.id) { const j = flat.findIndex((x) => x.id === nx.i); if (j >= 0) { saveNote.flush(); idx = j; render(); return; } }
+    go(`#/s/${nx.w}/${nx.i}`);
+  }
+  function renderQueue() {
+    const qq = queue();
+    const k = queuePos();
+    queueBar.hidden = k < 0;
+    if (k < 0) return;
+    clear(queueBar).append(h('span', { text: `📕 ${qq.label || '오답 다시 풀기'} ${k + 1} / ${qq.list.length}` }), h('span', { class: 'grow' }),
+      h('button', { class: 'btn small', text: '그만하기', onclick: () => { sessionStorage.removeItem('pulgo.queue'); go('#/wrong'); } }),
+      h('button', { class: 'btn small primary', text: k + 1 < qq.list.length ? '다음 오답 ▶' : '끝내기 ✓', onclick: nextInQueue }));
+  }
   cleanups.push(() => ink.destroy());
+
+  // ----- 영어·국어: 단어 뜻·해석·읽어 주기 -----
+  let curLang = null;
+  let dictOn = localStorage.getItem('pulgo.dict') === '1';
+  let rate = Number(localStorage.getItem('pulgo.rate') || 1);
+  cleanups.push(attachLookup(content, { lang: () => curLang, isOn: () => dictOn }));
+  cleanups.push(() => { stopReading(); stopSpeaking(); stopListening(); });
 
   // ----- 노트 저장 -----
   let noteItemId = null;
@@ -122,14 +154,92 @@ export async function viewStudy(el, { wbId, itemId }) {
     prevBtn.disabled = idx === 0;
     nextBtn.disabled = idx === flat.length - 1;
     renderContent();
+    renderQueue();
     renderOutline();
     if (side.classList.contains('open')) renderSide();
     loadNote();
     syncPos();
   }
 
+  // 이 항목의 언어: 문제집 과목이 영어·국어이거나, 듣기·읽기 문제이거나, 본문이 영어 위주면
+  function langOf(it) {
+    const g = subjectGroup(wb.subject);
+    if (g === '영어') return 'en';
+    if (g === '국어') return 'ko';
+    if (it.listen) return it.listen.lang;
+    if (it.speak) return it.speak.lang;
+    const t = `${it.body} ${(it.choices || []).join(' ')}`.replace(/\$[^$]*\$/g, '');
+    const en = (t.match(/[A-Za-z]/g) || []).length;
+    const ko = (t.match(/[가-힣]/g) || []).length;
+    return en > 40 && en > ko * 1.5 ? 'en' : null;
+  }
+
+  function langTools(bodyEl) {
+    const roots = () => [bodyEl, ...content.querySelectorAll('.choices, .listen-script')];
+    const dictBtn = h('button', { class: `btn small ${dictOn ? 'on' : ''}`, title: '단어를 누르면 뜻이 나와요', text: dictOn ? '📖 단어 뜻 켜짐' : '📖 단어 뜻', onclick: () => {
+      dictOn = !dictOn; localStorage.setItem('pulgo.dict', dictOn ? '1' : '0');
+      dictBtn.classList.toggle('on', dictOn); dictBtn.textContent = dictOn ? '📖 단어 뜻 켜짐' : '📖 단어 뜻';
+      tip.hidden = !dictOn;
+      if (!dictOn) closePopup();
+    } });
+    const tip = h('span', { class: 'muted small', hidden: !dictOn, text: item.type === 'choice' ? '단어를 누르면 뜻이 나와요 (보기를 고를 때는 끄세요)' : '단어를 누르면 뜻이 나와요' });
+    const readBtn = h('button', { class: 'btn small', text: '🔊 읽어 주기', onclick: () => readAloud(roots(), { lang: curLang, rate, onState: (on) => { readBtn.textContent = on ? '⏹ 그만 읽기' : '🔊 읽어 주기'; } }) });
+    const speed = h('select', { class: 'small-select', title: '읽는 빠르기', onchange: () => { rate = Number(speed.value); localStorage.setItem('pulgo.rate', speed.value); } },
+      [['0.7', '천천히'], ['0.85', '조금 천천히'], ['1', '보통'], ['1.15', '빠르게']].map(([v, l]) => h('option', { value: v, text: l, selected: Number(v) === rate })));
+    const trBtn = curLang === 'en' ? h('button', { class: 'btn small', text: '🌐 해석', onclick: async () => {
+      trBtn.disabled = true;
+      const on = await toggleTranslation(roots());
+      trBtn.disabled = false;
+      trBtn.textContent = on ? '🌐 해석 숨기기' : '🌐 해석';
+    } }) : null;
+    return h('div', { class: 'lang-tools no-lookup' }, dictBtn, trBtn, readBtn, speed, tip);
+  }
+
+  // 듣기: 대본을 읽어 준다. plays 번까지 (제출하거나 정답을 보면 더 들을 수 있다)
+  function listenCard() {
+    const L = item.listen;
+    let played = 0;
+    let stopped = false;
+    let playing = false;
+    const lines = parseScript(L.script);
+    const status = h('span', { class: 'muted small' });
+    const btn = h('button', { class: 'btn primary', onclick: () => toggle() });
+    const audio = L.audio ? h('audio', { src: L.audio, preload: 'auto' }) : null;
+    const unlimited = () => !L.plays || item.kind !== 'problem' || solution;
+    const draw = () => {
+      btn.textContent = playing ? '⏹ 멈추기' : played ? '🔁 다시 듣기' : '▶ 듣기';
+      btn.disabled = !playing && !unlimited() && played >= L.plays;
+      status.textContent = unlimited() ? (played ? `${played}번 들었어요` : '') : `${Math.min(played, L.plays)} / ${L.plays}번 들었어요${played >= L.plays ? ' · 더 들으려면 먼저 답을 내세요' : ''}`;
+    };
+    async function toggle() {
+      if (playing) { stopped = true; stopSpeaking(); audio?.pause(); playing = false; draw(); return; }
+      stopReading();
+      playing = true; stopped = false; played++; draw();
+      try {
+        if (audio) { audio.currentTime = 0; audio.playbackRate = rate; await audio.play(); await new Promise((r) => { audio.onended = r; audio.onpause = r; }); } else await playScript(L.script, { lang: L.lang, rate, isStopped: () => stopped, onLine: (i) => { status.textContent = i >= 0 ? `🔊 ${i + 1} / ${lines.length}` : ''; } });
+      } catch (e) { toast(e.message, { kind: 'error' }); }
+      playing = false; draw();
+    }
+    cardRedraw = draw;
+    draw();
+    return h('div', { class: 'listen-card no-lookup' },
+      h('div', { class: 'listen-head' }, h('span', { class: 'listen-icon', text: '🎧' }), h('strong', { text: item.kind === 'problem' ? '잘 듣고 답하세요' : '들어 보세요' }),
+        L.plays && item.kind === 'problem' ? h('span', { class: 'muted small', text: `(${L.plays}번까지 들을 수 있어요)` }) : null),
+      h('div', { class: 'row' }, btn, status), audio);
+  }
+  let cardRedraw = null;
+  // 대본 (개념은 바로, 문제는 제출한 뒤에)
+  function scriptEl() {
+    const lines = parseScript(item.listen.script);
+    return h('div', { class: 'listen-script' }, h('strong', { class: 'small', text: '📜 대본' }),
+      ...lines.map((l) => h('p', {}, l.who ? h('b', { text: `${l.who}: ` }) : null, l.text)));
+  }
+
   function renderContent() {
     clear(content);
+    stopReading(); stopSpeaking(); closePopup();
+    curLang = langOf(item);
+    content.dataset.lang = curLang || '';
     const st = wb.stats[item.id];
     const badge = item.kind === 'concept' ? h('span', { class: 'badge concept', text: '개념' })
       : h('span', { class: 'badge problem', text: TYPE_LABEL[item.type] || '문제' });
@@ -143,8 +253,13 @@ export async function viewStudy(el, { wbId, itemId }) {
       h('div', { class: 'item-head' }, badge, sec, testPos, item.personal ? h('span', { class: 'badge extra', text: '나만 보는 문제' }) : null,
         item.author === 'ai' ? h('span', { class: 'badge ai', text: '🤖 AI 출제' }) : null,
         st ? h('span', { class: 'muted small', text: ` ${statusIcon(st)} ${st.tries}번 풀었음` }) : null),
-      h('h1', { class: 'item-title', text: item.title }),
-      mdEl(item.body, 'md item-body'));
+      h('h1', { class: 'item-title', text: item.title }));
+    const bodyEl = mdEl(item.body, 'md item-body');
+    cardRedraw = null;
+    if (curLang) content.append(langTools(bodyEl));
+    if (item.listen) content.append(listenCard());
+    content.append(bodyEl);
+    if (item.listen && item.kind !== 'problem' && item.listen.script) content.append(scriptEl());
 
     if (item.kind === 'problem') content.append(answerArea());
     else {
@@ -167,6 +282,8 @@ export async function viewStudy(el, { wbId, itemId }) {
         } }, h('span', { class: 'num', text: '①②③④⑤⑥⑦⑧⑨⑩'[i] }), h('span', { class: 'ctext', html: mdInline(c) }));
         return b;
       }));
+    } else if (item.type === 'speak') {
+      input = speakInput();
     } else if (item.type === 'short') {
       input = h('input', { class: 'short-input', placeholder: '답을 쓰세요', autocomplete: 'off', onkeydown: (e) => { if (e.key === 'Enter') submit(); } });
     } else {
@@ -175,7 +292,7 @@ export async function viewStudy(el, { wbId, itemId }) {
     const hintBox = h('div', { class: 'hints' });
     const submitBtn = h('button', { class: 'btn primary big', text: '제출', onclick: () => submit() });
     box.append(input,
-      h('div', { class: 'answer-actions' }, submitBtn,
+      h('div', { class: 'answer-actions' }, item.type === 'speak' ? null : submitBtn,
         item.hintCount ? h('button', { class: 'btn', text: `💡 힌트 (${item.hintCount})`, onclick: (e) => showHint(e.target) }) : null,
         h('button', { class: 'btn', text: '정답 보기', onclick: () => reveal() }),
         h('button', { class: 'btn', text: '✨ 비슷한 문제', onclick: () => similarDialog() }),
@@ -190,14 +307,64 @@ export async function viewStudy(el, { wbId, itemId }) {
       btn.textContent = hintN >= item.hintCount ? '💡 힌트 끝' : `💡 힌트 (${hintN}/${item.hintCount})`;
     }
 
+    // 읽기 문제: 읽을 글(또는 듣고 따라 말하기) + 들어 보기 + 마이크
+    function speakInput() {
+      const S = item.speak;
+      const wrap = h('div', { class: 'speak-box no-lookup' });
+      const target = h('div', { class: `speak-target ${S.hide ? 'hidden-text' : ''}` });
+      const heard = h('div', { class: 'speak-heard muted' });
+      const drawTarget = (res) => {
+        clear(target);
+        if (S.hide && !res) { target.append(h('span', { text: '🎧 들려주는 문장을 잘 듣고 똑같이 따라 말해 보세요' })); return; }
+        // 원래 글의 낱말마다 맞았는지 색으로
+        let k = 0;
+        for (const tok of S.text.split(/(\s+)/)) {
+          if (/^\s+$/.test(tok) || !tok) { target.append(tok); continue; }
+          const n = compareWords(tok);
+          const ok = res ? res.ok.slice(k, k + n).every(Boolean) : null;
+          k += n;
+          target.append(h('span', { class: `sp-word ${ok === null || n === 0 ? '' : ok ? 'ok' : 'bad'}`, text: tok, onclick: () => speak(tok.replace(/[^\p{L}\p{N}'’-]/gu, ''), { lang: S.lang, rate }) }));
+        }
+      };
+      const compareWords = (tok) => compare(tok, '').words.length;
+      drawTarget(null);
+      const hearBtn = h('button', { class: 'btn', text: S.hide ? '🔊 문장 듣기' : '🔊 들어 보기', onclick: () => speak(S.text, { lang: S.lang, rate }) });
+      const micBtn = h('button', { class: 'btn primary big', text: '🎤 읽기 시작' });
+      let busy = false;
+      micBtn.onclick = async () => {
+        if (busy) { stopListening(); return; }
+        if (!canListen()) { toast(listenUnavailableReason(), { kind: 'error', ms: 6000 }); return; }
+        stopReading(); stopSpeaking();
+        busy = true; micBtn.textContent = '⏹ 다 읽었어요'; micBtn.classList.add('rec');
+        heard.textContent = '듣고 있어요… 소리 내어 읽어 보세요';
+        try {
+          const r = await listen({ lang: S.lang, onPartial: (t) => { heard.textContent = `🎙 ${t}`; } });
+          const cands = [r.text, ...(r.alts || [])].filter(Boolean);
+          if (!cands.length) { heard.textContent = '소리를 알아듣지 못했어요. 조금 더 크게, 또박또박 읽어 볼까요?'; return; }
+          const best = cands.map((t) => ({ t, c: compare(S.text, t) })).sort((a, b) => b.c.score - a.c.score)[0];
+          drawTarget(best.c);
+          heard.textContent = `내가 읽은 말: "${best.t}"`;
+          input.dataset.said = best.t;
+          await submit();
+        } catch (e) { heard.textContent = e.message; } finally {
+          busy = false; micBtn.textContent = '🎤 다시 읽기'; micBtn.classList.remove('rec');
+        }
+      };
+      wrap.drawTarget = drawTarget;
+      wrap.append(target, h('div', { class: 'row wrap' }, micBtn, hearBtn), heard);
+      if (!canListen()) wrap.append(h('p', { class: 'muted small', text: listenUnavailableReason() }));
+      return wrap;
+    }
+
     async function submit() {
-      const answer = item.type === 'choice' ? selected : input.value.trim();
+      const answer = item.type === 'choice' ? selected : item.type === 'speak' ? (input.dataset.said || '') : input.value.trim();
+      if (!answer && item.type === 'speak') { toast('🎤 읽기 시작을 누르고 소리 내어 읽어 보세요'); return; }
       if (!answer) { toast(item.type === 'choice' ? '보기를 고르세요' : '답을 쓰세요'); return; }
       submitBtn.disabled = true;
       try {
         saveNote.flush();
         const r = await post(`/api/items/${item.id}/attempts`, { answer, strokes: ink.visible(), durationMs: Date.now() - openedAt });
-        solution = { answer: r.answer, explanation: r.explanation };
+        solution = { answer: r.answer, explanation: r.explanation, score: r.score };
         const prev = wb.stats[item.id] || { tries: 0, ever: null };
         wb.stats[item.id] = { tries: prev.tries + 1, ever: Math.max(prev.ever ?? -1, r.correct ?? -1), last: r.correct };
         showResult(r.correct, answer);
@@ -220,18 +387,28 @@ export async function viewStudy(el, { wbId, itemId }) {
           b.classList.toggle('wrong', correct === 0 && String(i + 1) === answer);
         });
       }
-      const head = correct === 1 ? h('div', { class: 'verdict ok', text: '⭕ 정답이에요!' })
+      cardRedraw?.();
+      const pct = solution.score !== undefined ? ` (${Math.round(solution.score * 100)}점)` : '';
+      if (item.type === 'speak' && answer) input.drawTarget?.(compare(item.speak.text, answer));
+      const head = item.type === 'speak' && correct !== undefined ? h('div', { class: `verdict ${correct ? 'ok' : 'no'}`, text: correct ? `⭕ 잘 읽었어요!${pct}` : `❌ 조금 더 또박또박 읽어 볼까요?${pct} 빨간 낱말을 눌러 들어 보세요` })
+        : correct === 1 ? h('div', { class: 'verdict ok', text: '⭕ 정답이에요!' })
         : correct === 0 ? h('div', { class: 'verdict no', text: '❌ 아쉬워요. 다시 생각해 볼까요?' })
           : correct === null ? h('div', { class: 'verdict essay', text: '✍️ 제출했어요. 모범 답안과 비교해 보세요' }) : null;
       const ans = item.type === 'choice' ? `${'①②③④⑤⑥⑦⑧⑨⑩'[Number(solution.answer) - 1] || solution.answer}` : String(solution.answer || '').split('|')[0];
       result.append(head || '',
         h('div', { class: 'solution' },
-          h('div', {}, h('strong', { text: item.type === 'essay' ? '모범 답안: ' : '정답: ' }), h('span', { html: mdInline(ans) })),
+          h('div', {}, h('strong', { text: item.type === 'essay' ? '모범 답안: ' : item.type === 'speak' ? '읽을 글: ' : '정답: ' }), h('span', { html: mdInline(ans) })),
+          item.listen?.script ? scriptEl() : null,
           solution.explanation ? h('div', { class: 'expl' }, h('strong', { text: '해설' }), mdEl(solution.explanation)) : null,
           h('div', { class: 'row' },
             correct === 0 ? h('button', { class: 'btn', text: '🤖 왜 틀렸는지 물어보기', onclick: () => { openSide('ai'); quickAsk(`제 답은 "${answer}" 였는데 틀렸어요. 제 풀이(노트)에서 어디가 틀렸는지 알려 주세요.`); } }) : null,
             h('button', { class: 'btn', text: '✨ 비슷한 문제 더 풀기', onclick: () => similarDialog() }),
-            h('button', { class: 'btn primary', text: '다음 ▶', onclick: () => move(1) }))));
+            correct !== 0 ? h('button', { class: 'btn', text: '📕 오답노트에 넣기', title: '찍어서 맞혔거나 다시 볼 문제', onclick: async (e) => {
+              await put(`/api/wrongnote/${item.id}`, { added: true }); e.target.disabled = true; e.target.textContent = '📕 오답노트에 넣었어요';
+            } }) : null,
+            queuePos() >= 0 ? h('button', { class: 'btn primary', text: '다음 오답 ▶', onclick: nextInQueue })
+              : h('button', { class: 'btn primary', text: '다음 ▶', onclick: () => move(1) }))),
+        correct === 0 ? h('p', { class: 'muted small' }, '📕 이 문제는 ', h('a', { href: '#/wrong', text: '오답노트' }), '에 담겼어요. 다시 풀어 맞히면 해결한 문제로 옮겨져요.') : null);
       result.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
     return box;

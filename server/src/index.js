@@ -6,6 +6,8 @@ import { HttpError, json, readJson, clean, origin, clientIp } from './http.js';
 import { getAuth, checkLogin, authRoutes } from './auth.js';
 import { live } from './live.js';
 import { workbookRoutes, serveAsset } from './workbooks.js';
+import { wrongnoteRoutes } from './wrongnote.js';
+import { langRoutes } from './lang.js';
 import { aiRoutes } from './ai.js';
 import { socialRoutes } from './social.js';
 import { roomRoutes } from './rooms.js';
@@ -29,6 +31,8 @@ const r = { get: add('GET'), post: add('POST'), put: add('PUT'), patch: add('PAT
 
 authRoutes(r);
 workbookRoutes(r);
+wrongnoteRoutes(r);
+langRoutes(r);
 aiRoutes(r);
 socialRoutes(r);
 roomRoutes(r);

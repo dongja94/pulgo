@@ -7,6 +7,7 @@ import {
   wbq, canEdit, readableWb, readableItem, currentOf, itemOut, createWorkbook, addItems, noteImagePath, exportWb, normalizeItem,
 } from './workbooks.js';
 import { addExplanation, aiq, questionImagePath } from './ai.js';
+import { wrongList } from './wrongnote.js';
 import { roomq, sessionTranscript, saveSummary, canSeeSession } from './rooms.js';
 
 const PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
@@ -20,10 +21,13 @@ const INSTRUCTIONS = `풀고(pulgo) 문제집 앱의 서버입니다. 사용자�
 - "비슷한 문제 내줘" 는 add_similar_problems (문제 하나와 비슷하게, 또는 단원 전체 수준에 맞게). 앱에 바로 나타납니다.
 - 문제집·단원을 새로 만들 때는 create_workbook, add_unit, add_items. 문제 하나는 {kind:"problem", section, title, body, type:"choice"|"short"|"essay", choices, answer, explanation, hints} 이고 개념 설명은 {kind:"concept", title, body} 입니다. 객관식 answer 는 1부터 세는 보기 번호("2"), 단답형은 정답 글자(여러 개 허용이면 "3|셋"), 서술형은 모범 답안입니다.
 - 단원 구성은 보통 개념 → 관련 문제 → (단원 끝) 종합테스트(section:"test") 순서입니다.
+- 듣기 문제(국어·영어 듣기평가): 문제·개념에 listen:{lang:"en"|"ko", script, plays} 를 넣으면 앱이 대본을 TTS 로 읽어 줍니다. 대본 줄마다 "M: …", "W: …"(또는 "남: …", "여: …", "A: …") 처럼 말하는 사람을 붙이면 목소리가 바뀝니다. 대본은 학생이 답을 낸 뒤에 보입니다. 본문에는 "대화를 듣고, 두 사람이 만날 장소로 알맞은 것은?" 처럼 지시문만 쓰세요. plays 는 들을 수 있는 횟수(기본 2, 0=제한 없음).
+- 읽기(발음) 문제: type:"speak", speak:{text:"읽을 문장", lang:"en", hide:false, pass:0.8}. 학생이 소리 내어 읽으면 음성 인식으로 맞힌 낱말 비율을 보고 pass 이상이면 정답입니다. hide:true 면 글을 숨기고 들려준 뒤 따라 말하게 합니다. 본문에는 "다음 문장을 소리 내어 읽어 보세요." 같은 지시문을 쓰세요.
+- 영어·국어 문제집에서는 학생이 단어를 눌러 뜻을 보고(영어는 해석·읽어 주기도) 할 수 있으니, 지문은 평범한 문장으로 쓰면 됩니다.
 - 그룹스터디 기록은 list_study_sessions → get_study_session 으로 읽고 save_session_summary 로 정리를 남깁니다.`;
 
 const SEC = { main: '본문', test: '종합테스트', extra: '추가문제' };
-const TYPE = { choice: '객관식', short: '단답형', essay: '서술형' };
+const TYPE = { choice: '객관식', short: '단답형', essay: '서술형', speak: '소리 내어 읽기' };
 const fmtTime = (ms) => (ms ? new Date(ms + 9 * 3600 * 1000).toISOString().slice(0, 16).replace('T', ' ') : '');
 const parse = (s, d) => { try { return JSON.parse(s); } catch { return d; } };
 
@@ -34,11 +38,21 @@ const ITEM_SCHEMA = {
     section: { type: 'string', enum: ['main', 'test', 'extra'], description: 'main=본문(개념·관련문제), test=단원 종합테스트, extra=추가문제' },
     title: { type: 'string' },
     body: { type: 'string', description: '마크다운. 수식은 $...$ / $$...$$' },
-    type: { type: 'string', enum: ['choice', 'short', 'essay'] },
+    type: { type: 'string', enum: ['choice', 'short', 'essay', 'speak'], description: 'speak=소리 내어 읽기(발음 확인, speak 필드 필요)' },
     choices: { type: 'array', items: { type: 'string' }, description: '객관식 보기 (번호 없이)' },
     answer: { type: 'string', description: '객관식: 1부터 세는 번호, 단답형: 정답(여러 개는 |로), 서술형: 모범 답안' },
     explanation: { type: 'string', description: '해설 (마크다운)' },
     hints: { type: 'array', items: { type: 'string' } },
+    listen: {
+      type: 'object', description: '듣기: 앱이 대본을 TTS 로 읽어 준다. 줄마다 "M: …", "W: …" 처럼 말하는 사람을 붙이면 목소리가 바뀐다',
+      properties: { lang: { type: 'string', enum: ['en', 'ko'] }, script: { type: 'string' }, plays: { type: 'integer', description: '들을 수 있는 횟수 (기본 2, 0=제한 없음)' } },
+      required: ['script'],
+    },
+    speak: {
+      type: 'object', description: 'type 이 speak 일 때: 소리 내어 읽을 글. 음성 인식으로 맞힌 낱말 비율이 pass 이상이면 정답',
+      properties: { text: { type: 'string' }, lang: { type: 'string', enum: ['en', 'ko'] }, hide: { type: 'boolean', description: 'true 면 글을 숨기고 듣고 따라 말하기' }, pass: { type: 'number', description: '0~1, 기본 0.8' } },
+      required: ['text'],
+    },
   },
   required: ['kind', 'title', 'body'],
 };
@@ -47,6 +61,8 @@ export function itemText(it, { withAnswer = true } = {}) {
   const d = parse(it.data, {});
   const head = `[${it.kind === 'concept' ? '개념' : '문제'} ${it.id}] ${it.title || ''}${it.unit_title ? ` — 단원 "${it.unit_title}"` : ''}${it.section !== 'main' ? ` (${SEC[it.section]})` : ''}${it.personal_user_id ? ' · 이 학생의 개인 추가문제' : ''}`;
   const lines = [head, it.body];
+  if (d.listen?.script) lines.push(`듣기 대본 (${d.listen.lang === 'ko' ? '한국어' : '영어'}, 학생은 듣기만 함):\n${d.listen.script}`);
+  if (d.speak) lines.push(`소리 내어 읽을 글${d.speak.hide ? ' (숨기고 듣고 따라 말하기)' : ''}: ${d.speak.text}`);
   if (it.kind === 'problem') {
     lines.push(`유형: ${TYPE[d.type] || d.type}`);
     if (d.choices?.length) lines.push(d.choices.map((c, i) => `  ${i + 1}) ${c}`).join('\n'));
@@ -226,6 +242,22 @@ export function mcpRoutes({ oauth }) {
           '',
           ...list.slice(0, 60).map((x) => `- ${fmtTime(x.created_at)} [${x.item_id}] ${x.item_title} · "${x.answer}" → ${x.correct === 1 ? '정답' : x.correct === 0 ? '오답' : '서술형'} · ${x.workbook_title}`),
         ].filter((s, i) => s !== '' || i === 2).join('\n');
+      },
+    },
+
+    get_wrong_notes: {
+      description: '학생의 오답노트: 틀린 문제(아직 못 푼 것·다시 풀어 맞힌 것), 낸 오답, 학생이 적은 "왜 틀렸는지" 메모. 약점을 짚어 주거나 복습 문제를 낼 때.',
+      inputSchema: { type: 'object', properties: { include_resolved: { type: 'boolean', description: '다시 풀어 맞힌 문제도 포함 (기본 false)' } } },
+      annotations: { title: '오답노트', readOnlyHint: true },
+      run(auth, a) {
+        const list = wrongList(auth).filter((x) => a.include_resolved || !x.resolved);
+        if (!list.length) return '오답노트가 비어 있습니다.';
+        return list.slice(0, 40).map((x) => [
+          `[${x.item.id}] ${x.item.title} · ${x.workbook.title} › ${x.unitTitle} · ${x.resolved ? '해결함' : '아직 못 품'} · 틀림 ${x.wrongs}/${x.tries}`,
+          x.item.body ? x.item.body.slice(0, 400) : '',
+          x.wrongAnswer !== null ? `학생 오답: "${x.wrongAnswer}"${x.item.answer !== undefined ? ` / 정답: ${x.item.answer}` : ''}` : '',
+          x.memo ? `학생 메모: ${x.memo}` : '',
+        ].filter(Boolean).join('\n')).join('\n\n---\n\n');
       },
     },
 

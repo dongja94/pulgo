@@ -25,7 +25,7 @@ const badge = h('span', { class: 'nav-badge' });
 function shell() {
   clear(app);
   const nav = [
-    ['#/', '🏠', '홈'], ['#/records', '📝', '기록'], ['#/questions', '❓', '질문'],
+    ['#/', '📚', '서재'], ['#/find', '🔎', '문제집 찾기'], ['#/wrong', '📕', '오답노트'], ['#/records', '📝', '기록'], ['#/questions', '❓', '질문'],
     ['#/chats', '💬', '친구·대화'], ['#/rooms', '👥', '스터디'], ['#/settings', '⚙️', '설정'],
   ];
   const navEl = h('nav', { class: 'nav' }, nav.map(([href, icon, label]) => h('a', { href, class: 'nav-item', 'data-href': href },
@@ -49,6 +49,8 @@ const ROUTES = [
   [/^#\/w\/(\d+)$/, () => viewWorkbook, (m) => ({ id: m[1] })],
   [/^#\/s\/(\d+)(?:\/(\d+))?$/, async () => (await import('./study.js')).viewStudy, (m) => ({ wbId: m[1], itemId: m[2] })],
   [/^#\/edit\/(\d+)$/, async () => (await import('./editor.js')).viewEditor, (m) => ({ id: m[1] })],
+  [/^#\/find(?:\/(shared))?$/, () => viewFind, (m) => ({ tab: m[1] || 'public' })],
+  [/^#\/wrong$/, async () => (await import('./people.js')).viewWrongNote],
   [/^#\/records$/, async () => (await import('./people.js')).viewRecords],
   [/^#\/questions(?:\/(inbox))?$/, async () => (await import('./people.js')).viewQuestions, (m) => ({ box: m[1] || 'mine' })],
   [/^#\/chats(?:\/(\d+))?$/, async () => (await import('./people.js')).viewChats, (m) => ({ chatId: m[1] })],
@@ -143,39 +145,168 @@ async function viewHome(el) {
   if (recent.workbooks.length > 1) {
     el.append(h('h2', { text: '최근에 푼 문제집' }), h('div', { class: 'wb-row' }, recent.workbooks.map((w) => wbCard(w))));
   }
-  let scope = sessionStorage.getItem('pulgo.scope') || 'mine';
+  // 서재 = 내가 만든 문제집 + 받은 문제집 (문제집 찾기에서 받기 한 것)
+  const [mineR, gotR, sharedR] = await Promise.all([get('/api/workbooks?scope=mine'), get('/api/workbooks?scope=library'), get('/api/workbooks?scope=shared').catch(() => ({ workbooks: [] }))]);
+  const saved = sessionStorage.getItem('pulgo.shelf');
+  // 처음에는: 내가 만든 문제집이 없으면 받은 문제집부터 (학생)
+  let shelf = saved === 'got' || saved === 'mine' ? saved : (!mineR.workbooks.length && gotR.workbooks.length ? 'got' : 'mine');
   const tabs = h('div', { class: 'tabs' });
+  const tools = h('div', { class: 'row wrap' });
+  const notice = h('div');
+  const filter = wbFilter('pulgo.shelfFilter', () => drawGrid());
   const grid = h('div', { class: 'wb-grid' });
-  el.append(h('div', { class: 'section-head' }, h('h2', { text: '서재' }), tabs,
-    h('span', { class: 'grow' }),
-    h('button', { class: 'btn', text: '＋ 새 문제집', onclick: newWorkbook }),
-    h('button', { class: 'btn', text: '📥 가져오기', onclick: importWorkbook }),
-    h('button', { class: 'btn ai', text: '🤖 AI 로 만들기', onclick: aiWorkbook })), grid);
-  const draw = async () => {
-    sessionStorage.setItem('pulgo.scope', scope);
-    clear(tabs).append(...[['mine', '내 문제집'], ['shared', '공유받은'], ['public', '공개']].map(([k, l]) =>
-      h('button', { class: `tab ${scope === k ? 'on' : ''}`, text: l, onclick: () => { scope = k; draw(); } })));
-    clear(grid).append(h('p', { class: 'muted', text: '불러오는 중…' }));
-    const r = await get(`/api/workbooks?scope=${scope}`);
+  el.append(h('div', { class: 'section-head' }, h('h2', { text: '📚 내 서재' }), tabs, h('span', { class: 'grow' }), filter.text, tools), notice, filter.rows, grid);
+  const lists = { mine: mineR.workbooks, got: gotR.workbooks };
+  const fresh = sharedR.workbooks.filter((w) => !w.inLibrary);
+  const drawGrid = () => {
+    const w = filter.active;
+    const list = filter.apply(lists[shelf]);
     clear(grid);
-    if (!r.workbooks.length) {
-      grid.append(h('div', { class: 'empty' }, h('p', { text: scope === 'mine' ? '아직 문제집이 없어요. 새로 만들거나, 공개 문제집을 둘러보거나, Claude 에게 만들어 달라고 해 보세요.' : scope === 'shared' ? '친구나 선생님이 공유한 문제집이 여기에 보여요.' : '공개된 문제집이 없습니다.' })));
+    if (!list.length) {
+      grid.append(h('div', { class: 'empty' }, w ? h('p', { text: '찾는 문제집이 없어요.' })
+        : shelf === 'mine' ? h('p', { text: '아직 만든 문제집이 없어요. 새로 만들거나, 가져오거나, Claude 에게 만들어 달라고 해 보세요.' })
+          : h('div', {}, h('p', { text: '아직 받은 문제집이 없어요.' }), h('a', { class: 'btn primary', href: '#/find', text: '🔎 문제집 찾으러 가기' }))));
     }
-    for (const w of r.workbooks) grid.append(wbCard(w));
+    for (const x of list) grid.append(wbCard(x));
+  };
+  const draw = () => {
+    clear(tabs).append(...[['mine', '✏️ 내 문제집', lists.mine], ['got', '📥 받은 문제집', lists.got]].map(([k, l, arr]) =>
+      h('button', { class: `tab ${shelf === k ? 'on' : ''}`, text: `${l} ${arr.length}`, onclick: () => { shelf = k; sessionStorage.setItem('pulgo.shelf', k); draw(); } })));
+    clear(tools).append(...(shelf === 'mine' ? [
+      h('button', { class: 'btn', text: '＋ 새 문제집', onclick: newWorkbook }),
+      h('button', { class: 'btn', text: '📥 가져오기', onclick: importWorkbook }),
+      h('button', { class: 'btn ai', text: '🤖 AI 로 만들기', onclick: aiWorkbook })]
+      : [h('a', { class: 'btn', href: '#/find', text: '🔎 문제집 찾기' })]));
+    clear(notice);
+    if (fresh.length) {
+      notice.append(h('a', { class: 'notice-bar', href: '#/find/shared' }, `🎁 새로 공유받은 문제집이 ${fresh.length}권 있어요: ${fresh.slice(0, 3).map((x) => `「${x.title}」`).join(', ')}${fresh.length > 3 ? ' …' : ''}`, h('strong', { text: ' 받으러 가기 ▶' })));
+    }
+    filter.set(lists[shelf]);
+    drawGrid();
   };
   draw();
-  return bus.on('items-added', () => {});
 }
 
-function wbCard(w) {
+// ---------- 문제집 찾기 (공개 / 공유받은) → 받기 하면 서재의 '받은 문제집' 에 들어간다 ----------
+async function viewFind(el, { tab }) {
+  el.append(h('div', { class: 'page-head' }, h('h1', { text: '🔎 문제집 찾기' }),
+    h('p', { class: 'muted', text: '마음에 드는 문제집을 📥 받으면 내 서재의 "받은 문제집" 에 들어가요. 풀이 기록은 나만 보여요.' }),
+    h('div', { class: 'tabs' },
+      h('a', { class: `tab ${tab === 'public' ? 'on' : ''}`, href: '#/find', text: '🌐 공개 문제집' }),
+      h('a', { class: `tab ${tab === 'shared' ? 'on' : ''}`, href: '#/find/shared', text: '🎁 나에게 공유된 문제집' }))));
+  const r = await get(`/api/workbooks?scope=${tab}`);
+  const list = r.workbooks.filter((w) => !w.mine);
+  const filter = wbFilter('pulgo.findFilter', () => drawGrid());
+  const only = h('label', { class: 'check' }, h('input', { type: 'checkbox', onchange: () => drawGrid() }), '아직 안 받은 것만');
+  const found = h('span', { class: 'muted small' });
+  const grid = h('div', { class: 'wb-grid' });
+  el.append(h('div', { class: 'row wrap' }, filter.text, only, h('span', { class: 'grow' }), found), filter.rows, grid);
+  filter.set(list);
+  const drawGrid = () => {
+    const w = filter.active;
+    const notYet = only.querySelector('input').checked;
+    const shown = filter.apply(list, true).filter((x) => !notYet || !x.inLibrary);
+    found.textContent = `${shown.length}권`;
+    clear(grid);
+    if (!shown.length) grid.append(h('div', { class: 'empty' }, h('p', { text: w || notYet ? '찾는 문제집이 없어요.' : tab === 'shared' ? '친구나 선생님이 공유한 문제집이 여기에 보여요.' : '아직 공개된 문제집이 없어요.' })));
+    for (const x of shown) grid.append(wbCard(x, { get: true }));
+  };
+  drawGrid();
+}
+
+// ---------- 학년·과목으로 고르기 (서재·문제집 찾기) ----------
+const LEVELS = [['초', '초등'], ['중', '중학'], ['고', '고등']];
+const SUBJECT_GROUPS = [
+  ['국어', /국어|독서|문학|언어|화법|작문/], ['수학', /수학|기하|대수|미적분|확률|통계/], ['영어', /영어/],
+  ['사회', /사회|역사|한국사|세계사|지리/], ['과학', /과학|물리|화학|생명|지구/], ['도덕·윤리', /도덕|윤리/],
+  ['음악·미술·체육', /음악|미술|체육/], ['기술·정보', /기술|실과|정보/], ['통합교과', /바른|슬기로운|즐거운/],
+];
+// '영어 독해와 작문' 처럼 겹치면 영어가 먼저
+const MATCH_ORDER = [...SUBJECT_GROUPS].sort((a, b) => (b[0] === '영어') - (a[0] === '영어'));
+export const subjectGroup = (subj) => (MATCH_ORDER.find(([, re]) => re.test(subj || '')) || ['기타'])[0];
+const gradeKey = (g) => { const m = /^([초중고])\s*(\d)/.exec(g || ''); return m ? '초중고'.indexOf(m[1]) * 10 + Number(m[2]) : 99; };
+
+function wbFilter(key, onChange) {
+  const st = { level: '', grade: '', group: '', subject: '', text: '', ...JSON.parse(sessionStorage.getItem(key) || '{}') };
+  let all = [];
+  const text = h('input', { type: 'search', class: 'shelf-filter', placeholder: '제목·과목·학년·만든 사람으로 찾기', value: st.text });
+  const rows = h('div', { class: 'filter-rows' });
+  const save = () => { sessionStorage.setItem(key, JSON.stringify(st)); draw(); onChange(); };
+  const chip = (label, on, onclick, n) => h('button', { class: `chip ${on ? 'on' : ''}`, onclick }, label, n !== undefined ? h('span', { class: 'chip-n', text: n }) : null);
+  const match = (w, skip = '') => {
+    const t = st.text.trim().toLowerCase();
+    return (skip === 'level' || !st.level || (w.grade || '').startsWith(st.level))
+      && (skip === 'grade' || !st.grade || w.grade === st.grade)
+      && (skip === 'group' || !st.group || subjectGroup(w.subject) === st.group)
+      && (skip === 'subject' || !st.subject || w.subject === st.subject)
+      && (!t || `${w.title} ${w.subject} ${w.grade} ${w.ownerName}`.toLowerCase().includes(t));
+  };
+  const count = (skip, pred) => all.filter((w) => match(w, skip) && pred(w)).length;
+  function draw() {
+    clear(rows);
+    if (!all.length) return;
+    // 학교
+    rows.append(h('div', { class: 'chips' }, h('span', { class: 'filter-label', text: '학년' }),
+      chip('전체', !st.level, () => { st.level = ''; st.grade = ''; save(); }),
+      LEVELS.filter(([l]) => all.some((w) => (w.grade || '').startsWith(l))).map(([l, name]) =>
+        chip(name, st.level === l, () => { st.level = st.level === l ? '' : l; st.grade = ''; save(); }, count('level', (w) => (w.grade || '').startsWith(l)))),
+      st.level ? [h('span', { class: 'filter-sep', text: '›' }),
+        [...new Set(all.filter((w) => (w.grade || '').startsWith(st.level)).map((w) => w.grade))].sort((a, b) => gradeKey(a) - gradeKey(b)).map((g) =>
+          chip(g, st.grade === g, () => { st.grade = st.grade === g ? '' : g; save(); }, count('grade', (w) => w.grade === g)))] : null));
+    // 과목
+    const groups = [...SUBJECT_GROUPS.map(([g]) => g), '기타'].filter((g) => all.some((w) => subjectGroup(w.subject) === g));
+    rows.append(h('div', { class: 'chips' }, h('span', { class: 'filter-label', text: '과목' }),
+      chip('전체', !st.group, () => { st.group = ''; st.subject = ''; save(); }),
+      groups.map((g) => { const n = count('group', (w) => subjectGroup(w.subject) === g); return n || st.group === g ? chip(g, st.group === g, () => { st.group = st.group === g ? '' : g; st.subject = ''; save(); }, n) : null; })));
+    if (st.group) {
+      const subs = [...new Set(all.filter((w) => subjectGroup(w.subject) === st.group && match(w, 'subject')).map((w) => w.subject).filter(Boolean))].sort();
+      if (subs.length > 1 || st.subject) {
+        rows.append(h('div', { class: 'chips sub' }, h('span', { class: 'filter-label', text: '' }),
+          subs.map((x) => chip(x, st.subject === x, () => { st.subject = st.subject === x ? '' : x; save(); }, count('subject', (w) => w.subject === x)))));
+      }
+    }
+    const any = st.level || st.grade || st.group || st.subject || st.text;
+    if (any) rows.append(h('button', { class: 'btn small filter-reset', text: '✕ 조건 지우기', onclick: () => { Object.assign(st, { level: '', grade: '', group: '', subject: '', text: '' }); text.value = ''; save(); } }));
+  }
+  text.oninput = () => { st.text = text.value; sessionStorage.setItem(key, JSON.stringify(st)); draw(); onChange(); };
+  return {
+    text, rows,
+    set(list) { all = list; draw(); },
+    apply: (list, byGrade) => { const r = list.filter((w) => match(w)); return byGrade ? r.sort((a, b) => gradeKey(a.grade) - gradeKey(b.grade)) : r; },
+    get active() { return !!(st.level || st.grade || st.group || st.subject || st.text); },
+  };
+}
+
+// 받기 / 서재에서 빼기
+async function toggleLibrary(w) {
+  if (w.inLibrary) {
+    if (!(await confirmBox('서재에서 빼기', `"${w.title}" 를 내 서재에서 뺄까요?\n풀이 기록은 남아 있고, 문제집 찾기에서 다시 받을 수 있어요.`, '빼기'))) return false;
+    await del(`/api/workbooks/${w.id}/library`);
+    toast('서재에서 뺐어요');
+  } else {
+    await post(`/api/workbooks/${w.id}/library`);
+    toast('📥 받았어요! 내 서재의 "받은 문제집" 에 있어요', { action: '서재로', onAction: () => { sessionStorage.setItem('pulgo.shelf', 'got'); go('#/'); } });
+  }
+  w.inLibrary = !w.inLibrary;
+  return true;
+}
+
+function wbCard(w, { get: canGet = false } = {}) {
   const c = w.counts;
+  const p = w.progress;
+  const getBtn = canGet ? h('button', { class: `btn small ${w.inLibrary ? '' : 'primary'} wb-get`, text: w.inLibrary ? '✓ 받음' : '📥 받기', onclick: async (e) => {
+    e.preventDefault(); e.stopPropagation();
+    if (await toggleLibrary(w)) { getBtn.textContent = w.inLibrary ? '✓ 받음' : '📥 받기'; getBtn.classList.toggle('primary', !w.inLibrary); }
+  } }) : null;
   return h('a', { class: 'wb-card', href: `#/w/${w.id}` },
     h('div', { class: 'wb-cover', text: w.cover || '📘' }),
     h('div', { class: 'wb-info' },
       h('strong', { class: 'wb-title', text: w.title }),
       h('span', { class: 'muted small', text: [w.subject, w.grade].filter(Boolean).join(' · ') || ' ' }),
       h('span', { class: 'muted small', text: `단원 ${c.units} · 개념 ${c.concepts} · 문제 ${c.problems}` }),
-      h('span', { class: 'small' }, !w.mine ? `👤 ${w.ownerName}` : '', ' ', visLabel(w.visibility), w.origin === 'ai' ? ' 🤖' : '')));
+      h('span', { class: 'small' }, !w.mine ? `👤 ${w.ownerName}` : '', ' ', w.mine ? visLabel(w.visibility) : '', w.origin === 'ai' ? ' 🤖' : ''),
+      p && p.tried && c.problems ? h('div', { class: 'mini-progress', title: `맞힌 문제 ${p.solved} / ${c.problems}` }, h('div', { style: { width: `${Math.min(100, (p.solved / c.problems) * 100)}%` } })) : null,
+      getBtn));
 }
 const visLabel = (v) => ({ private: '🔒', users: '👥 공유', public: '🌐 공개' }[v] || '');
 
@@ -228,11 +359,7 @@ async function viewWorkbook(el, { id }) {
         wb.canEdit ? h('a', { class: 'btn', href: `#/edit/${wb.id}`, text: '✏️ 편집' }) : null,
         wb.canEdit ? h('button', { class: 'btn', text: '🔗 공유 설정', onclick: () => shareDialog(wb) }) : null,
         h('button', { class: 'btn', text: '👥 스터디방 만들기', onclick: () => createRoom(wb) }),
-        !wb.mine && wb.visibility === 'public' ? h('button', { class: 'btn', text: wb.inLibrary ? '서재에서 빼기' : '📚 서재에 담기', onclick: async () => {
-          if (wb.inLibrary) await del(`/api/workbooks/${wb.id}/library`); else await post(`/api/workbooks/${wb.id}/library`);
-          toast(wb.inLibrary ? '서재에서 뺐어요' : '서재(공유받은)에 담았어요');
-          route();
-        } }) : null,
+        !wb.mine ? h('button', { class: `btn ${wb.inLibrary ? '' : 'primary'}`, text: wb.inLibrary ? '서재에서 빼기' : '📥 받기 (내 서재에 넣기)', onclick: async () => { if (await toggleLibrary(wb)) route(); } }) : null,
         !wb.mine ? h('button', { class: 'btn', text: '📄 복사해서 내 것으로', onclick: async () => { const r = await post(`/api/workbooks/${wb.id}/copy`); toast('복사했어요'); go(`#/w/${r.workbook.id}`); } }) : null,
         h('button', { class: 'btn', text: '🤖 복습 문제 부탁', title: '틀린 문제를 보고 Claude 가 복습 문제를 넣어 줍니다', onclick: () => toast(sendToClaude(connectorPrompt.review(wb.id)), { ms: 6000 }) }),
         h('a', { class: 'btn', href: `/api/workbooks/${wb.id}/export?token=${encodeURIComponent(session.token)}`, download: '', text: '⬇ 내보내기' }),

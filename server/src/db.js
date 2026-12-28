@@ -249,6 +249,24 @@ db.exec(`
   );
 `);
 
+// 오답노트: 틀린 문제는 풀이 기록(attempts)에서 저절로 모이고, 여기에는 메모·직접 넣기·빼기만 둔다
+db.exec(`CREATE TABLE IF NOT EXISTS wrongnotes (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  memo TEXT NOT NULL DEFAULT '',
+  added INTEGER NOT NULL DEFAULT 0,          -- 1: 직접 넣음 (안 틀렸어도 보임)
+  hidden INTEGER NOT NULL DEFAULT 0,         -- 1: 뺌 (그 뒤에 또 틀리면 다시 보임)
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, item_id)
+)`);
+
+// 서재 v1: 이제 공유받은 문제집은 '받기' 를 해야 서재(받은 문제집)에 들어간다. 이미 공유받은 것은 받은 것으로 옮긴다
+if (db.prepare('PRAGMA user_version').get().user_version < 1) {
+  db.exec(`INSERT OR IGNORE INTO library (user_id, workbook_id, created_at)
+    SELECT s.user_id, s.workbook_id, ${Date.now()} FROM workbook_shares s JOIN workbooks w ON w.id = s.workbook_id WHERE w.owner_id != s.user_id`);
+  db.exec('PRAGMA user_version = 1');
+}
+
 // 설명에 풀이(solutions.code) 를 붙일 수 있게
 if (!db.prepare('PRAGMA table_info(explanations)').all().some((c) => c.name === 'solution')) {
   db.exec('ALTER TABLE explanations ADD COLUMN solution TEXT');

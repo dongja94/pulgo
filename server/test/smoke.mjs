@@ -293,6 +293,75 @@ await step('문제 하나 공유: 문제 1개짜리 문제집으로', async () =
   assert.equal(msgs.at(-1).data.workbookId, r.workbook.id);
 });
 
+await step('서재: 공유받은 문제집을 받기 → 받은 문제집', async () => {
+  const sh = (await api(B, 'GET', '/api/workbooks?scope=shared')).workbooks.find((w) => w.id === wb.id);
+  assert.equal(sh.inLibrary, false);
+  assert.ok(!(await api(B, 'GET', '/api/workbooks?scope=library')).workbooks.some((w) => w.id === wb.id));
+  await api(B, 'POST', `/api/workbooks/${wb.id}/library`);
+  const lib = (await api(B, 'GET', '/api/workbooks?scope=library')).workbooks;
+  assert.ok(lib.some((w) => w.id === wb.id && w.inLibrary && w.progress));
+  await assert.rejects(api(A, 'POST', `/api/workbooks/${wb.id}/library`)); // 내 문제집은 받지 않는다
+  await api(B, 'DELETE', `/api/workbooks/${wb.id}/library`);
+  assert.ok(!(await api(B, 'GET', '/api/workbooks?scope=library')).workbooks.some((w) => w.id === wb.id));
+  assert.equal((await api(A, 'GET', '/api/workbooks?scope=mine')).workbooks.find((w) => w.id === wb.id).progress.solved, 2);
+});
+
+await step('오답노트: 틀리면 모이고, 다시 맞히면 해결', async () => {
+  let wn = (await api(A, 'GET', '/api/wrongnote')).items;
+  let x = wn.find((i) => i.item.id === probChoice.id); // 앞에서 1 을 냈다가 2 로 맞혔다
+  assert.equal(x.resolved, true);
+  assert.equal(x.wrongAnswer, '1');
+  assert.equal(x.item.answer, '2'); // 제출한 문제는 정답을 보여 준다
+  await api(A, 'POST', `/api/items/${probChoice.id}/attempts`, { answer: '3' });
+  x = (await api(A, 'GET', '/api/wrongnote')).items.find((i) => i.item.id === probChoice.id);
+  assert.equal(x.resolved, false);
+  assert.equal(x.wrongs, 2);
+  await api(A, 'PUT', `/api/wrongnote/${probChoice.id}`, { memo: '계산 실수' });
+  assert.equal((await api(A, 'GET', '/api/wrongnote')).items.find((i) => i.item.id === probChoice.id).memo, '계산 실수');
+  await api(A, 'PUT', `/api/wrongnote/${probChoice.id}`, { hidden: true });
+  assert.ok(!(await api(A, 'GET', '/api/wrongnote')).items.some((i) => i.item.id === probChoice.id));
+  await new Promise((r) => setTimeout(r, 5));
+  await api(A, 'POST', `/api/items/${probChoice.id}/attempts`, { answer: '4' }); // 빼도 또 틀리면 돌아온다
+  assert.ok((await api(A, 'GET', '/api/wrongnote')).items.some((i) => i.item.id === probChoice.id));
+  await api(A, 'PUT', `/api/wrongnote/${probShort.id}`, { added: true }); // 맞힌 문제도 직접 넣기
+  assert.ok((await api(A, 'GET', '/api/wrongnote')).items.some((i) => i.item.id === probShort.id && i.added));
+  assert.deepEqual((await api(B, 'GET', '/api/wrongnote')).items.filter((i) => i.item.id === probChoice.id), []); // 남의 오답은 안 보임
+  await assert.rejects(api(A, 'PUT', `/api/wrongnote/${unit1.items.find((i) => i.kind === 'concept').id}`, { added: true }));
+  await api(A, 'PUT', `/api/wrongnote/${probChoice.id}`, { memo: '부호 헷갈림' });
+  const res = await fetch(`${BASE}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${apiToken}` }, body: JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'get_wrong_notes', arguments: {} } }) });
+  assert.match((await res.json()).result.content[0].text, /부호 헷갈림/);
+});
+
+await step('듣기·읽기(발음) 문제', async () => {
+  const r = await api(A, 'POST', '/api/workbooks/import', { title: '영어 듣기·읽기', subject: '영어', grade: '중1', units: [{ title: 'Listening', items: [
+    { kind: 'problem', title: '듣기 1', body: '대화를 듣고, 두 사람이 만날 장소는?', choices: ['library', 'park', 'school'], answer: '1', listen: { lang: 'en', script: 'M: Where shall we meet?\nW: Let\'s meet at the library.', plays: 2 } },
+    { kind: 'problem', title: '읽기 1', body: '다음 문장을 소리 내어 읽어 보세요.', type: 'speak', speak: { text: 'I usually get up at 7.' } },
+    { kind: 'problem', title: '따라 말하기', body: '듣고 따라 말해 보세요.', speak: { text: 'Nice to meet you.', hide: true, pass: 0.9 } },
+  ] }] });
+  await api(A, 'PUT', `/api/workbooks/${r.workbook.id}/sharing`, { visibility: 'users', users: ['bob'] });
+  const items = (await api(B, 'GET', `/api/workbooks/${r.workbook.id}`)).workbook.units[0].items;
+  assert.equal(items[0].listen.plays, 2);
+  assert.match(items[0].listen.script, /library/);
+  assert.equal(items[0].answer, undefined);
+  assert.equal(items[1].type, 'speak');
+  assert.equal(items[1].speak.pass, 0.8);
+  assert.equal(items[2].type, 'speak');
+  assert.equal(items[2].speak.hide, true);
+  const bad = await api(B, 'POST', `/api/items/${items[1].id}/attempts`, { answer: 'I usually get' });
+  assert.equal(bad.correct, 0);
+  assert.ok(bad.score > 0.4 && bad.score < 0.8, String(bad.score));
+  const good = await api(B, 'POST', `/api/items/${items[1].id}/attempts`, { answer: 'i usually get up at seven' }); // 숫자는 글자로 읽어도 맞음
+  assert.equal(good.correct, 1);
+  assert.equal(good.score, 1);
+  // 고쳐도 듣기 대본이 남고, 지우면 없어진다
+  await api(A, 'PATCH', `/api/items/${items[0].id}`, { title: '듣기 1번' });
+  assert.match((await api(A, 'GET', `/api/items/${items[0].id}`)).item.listen.script, /library/);
+  await api(A, 'PATCH', `/api/items/${items[0].id}`, { listen: null });
+  assert.equal((await api(A, 'GET', `/api/items/${items[0].id}`)).item.listen, undefined);
+  const ex = await fetch(`${BASE}/api/workbooks/${r.workbook.id}/export`, { headers: { authorization: `Bearer ${A}` } }).then((x) => x.json());
+  assert.equal(ex.units[0].items[1].speak.text, 'I usually get up at 7.');
+});
+
 sa?.close();
 srv.kill();
 await new Promise((r) => srv.once('exit', r));
