@@ -38,13 +38,24 @@ tools/         아이콘 만들기
 
 ## Claude 커넥터 연결
 
-claude.ai → 설정 → 커넥터 → 커스텀 커넥터 추가 → 주소 `https://pulgo.begentgroup.com/mcp` → 풀고 로그인 후 허용.
+claude.ai → 설정 → 커넥터 → 커스텀 커넥터 추가 → 주소 `https://pulgo.begentgroup.com/mcp` → Begent 계정으로 로그인 후 허용.
 주요 도구: `get_current_study`, `send_explanation`, `add_similar_problems`, `create_workbook`, `add_items`, `get_study_session`, `save_session_summary` 등.
+
+## 로그인 (Begent 계정 SSO)
+
+로그인은 Begent 통합 로그인(https://sso.begentgroup.com, OIDC + PKCE)으로 한다. 연동 계약은 형제 프로젝트 ssologin 의 `docs/SSO_INTEGRATION_GUIDE.md`.
+
+- 서버: `server/src/sso.js` — `/auth/sso/start`, `/auth/sso/callback`, `/auth/sso/webhook`, `/api/auth/sso/session|pending|link`. 콜백에서 `users.sso_sub` 로 사용자를 찾아 원래의 세션 토큰(`pg_session`)을 발급한다.
+- 처음 들어온 사람은 "예전 풀고 아이디 연결"(아이디·비밀번호 1회 확인) 또는 "새로 시작"을 고른다. 이메일·아이디가 같아도 자동 연결하지 않는다.
+- 이름·비밀번호·탈퇴는 Begent 계정 관리(sso /account)에서. 역할(학생/선생님)은 풀고 설정에서.
+- 아이디·비밀번호 로그인은 `LOCAL_LOGIN` (on | admin | off, SSO 를 켜면 기본 admin = 관리자 비상용). API 토큰·MCP OAuth 는 그대로.
+- Android(1.0.5~)·PC(1.0.3~) 앱은 sso.begentgroup.com 을 앱 안에서 연다.
+- SSO client 관리: `ssh guest 'sudo docker exec sso node src/cli.js client get pulgo'`
 
 ## 배포 (guest)
 
 ```
-/opt/pulgo            서버 소스 + .env (PUBLIC_URL, SIGNUP, HOST_PORT=8099, TURN_*)
+/opt/pulgo            서버 소스 + .env (PUBLIC_URL, HOST_PORT=8099, TURN_*, SSO_CLIENT_ID/SECRET, SSO_WEBHOOK_SECRET — git 에 넣지 않음)
 docker: pulgo         127.0.0.1:8099 → 3000, 볼륨 pulgo_pulgo-data(/data)
 nginx:  /etc/nginx/sites-available/pulgo.begentgroup.com  (Let's Encrypt)
 ```

@@ -4,12 +4,37 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
+import http from 'node:http';
+import crypto from 'node:crypto';
+
+// 가짜 Begent SSO (OIDC): code 는 클레임 JSON 을 base64url 로 담은 것, id_token 은 RS256 서명
+const SSO_KEY = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+const SSO_JWK = { ...SSO_KEY.publicKey.export({ format: 'jwk' }), kid: 'k1', alg: 'RS256', use: 'sig' };
+const sso = http.createServer(async (req, res) => {
+  const u = new URL(req.url, 'http://x');
+  if (u.pathname === '/jwks.json') { res.end(JSON.stringify({ keys: [SSO_JWK] })); return; }
+  if (u.pathname === '/token') {
+    let body = ''; for await (const c of req) body += c;
+    const p = new URLSearchParams(body);
+    if (req.headers.authorization !== 'Basic ' + Buffer.from('pulgo:sso_test').toString('base64')) { res.writeHead(401); res.end('{"error":"invalid_client"}'); return; }
+    const claims = JSON.parse(Buffer.from(p.get('code'), 'base64url'));
+    const b = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+    const t = Math.floor(Date.now() / 1000);
+    const data = `${b({ alg: 'RS256', kid: 'k1' })}.${b({ iss: SSO_ISSUER, aud: 'pulgo', iat: t, exp: t + 3600, ...claims })}`;
+    const sig = crypto.sign('RSA-SHA256', Buffer.from(data), SSO_KEY.privateKey).toString('base64url');
+    res.end(JSON.stringify({ id_token: `${data}.${sig}`, access_token: 'x', token_type: 'Bearer' }));
+    return;
+  }
+  res.writeHead(404); res.end();
+});
+await new Promise((ok) => sso.listen(0, '127.0.0.1', ok));
+const SSO_ISSUER = `http://127.0.0.1:${sso.address().port}`;
 
 const PORT = 3900 + Math.floor(Math.random() * 90);
 const BASE = `http://127.0.0.1:${PORT}`;
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'pulgo-test-'));
 const srv = spawn(process.execPath, ['--no-warnings=ExperimentalWarning', path.join(import.meta.dirname, '..', 'src', 'index.js')], {
-  env: { ...process.env, PORT: String(PORT), DATA_DIR: DATA }, stdio: ['ignore', 'pipe', 'inherit'],
+  env: { ...process.env, PORT: String(PORT), DATA_DIR: DATA, PUBLIC_URL: '', SSO_ISSUER, SSO_CLIENT_ID: 'pulgo', SSO_CLIENT_SECRET: 'sso_test', SSO_WEBHOOK_SECRET: 'whsec_test', LOCAL_LOGIN: 'on' }, stdio: ['ignore', 'pipe', 'inherit'],
 });
 await new Promise((ok) => srv.stdout.once('data', ok));
 
@@ -410,7 +435,78 @@ await step('듣기·읽기(발음) 문제', async () => {
   assert.equal(ex.units[0].items[1].speak.text, 'I usually get up at 7.');
 });
 
+await step('Begent 계정(SSO) 로그인: 연결·새로 시작·웹훅', async () => {
+  const conf = await api(null, 'GET', '/api/auth/config');
+  assert.equal(conf.sso, true);
+  // 로그인 시작 → SSO authorize 로, 콜백까지 (code 에 클레임을 담는다)
+  const login = async (claims, { state: badState, ret } = {}) => {
+    const r1 = await fetch(`${BASE}/auth/sso/start${ret ? `?return=${encodeURIComponent(ret)}` : ''}`, { redirect: 'manual' });
+    assert.equal(r1.status, 302);
+    const to = new URL(r1.headers.get('location'));
+    assert.equal(to.origin + to.pathname, `${SSO_ISSUER}/authorize`);
+    assert.equal(to.searchParams.get('code_challenge_method'), 'S256');
+    const tx = /sso_tx=([^;]+)/.exec(r1.headers.get('set-cookie'))[1];
+    const code = Buffer.from(JSON.stringify({ nonce: to.searchParams.get('nonce'), ...claims })).toString('base64url');
+    const r2 = await fetch(`${BASE}/auth/sso/callback?code=${code}&state=${badState || to.searchParams.get('state')}`, { redirect: 'manual', headers: { cookie: `sso_tx=${tx}` } });
+    return { status: r2.status, location: r2.headers.get('location') || '', cookie: r2.headers.get('set-cookie') || '' };
+  };
+  // state 가 다르면 거부
+  assert.equal((await login({ sub: 'sub-a' }, { state: 'wrong' })).status, 400);
+  // 처음 온 사람 → 연결 화면. alice 아이디는 이미 있어서 새로 만들면 alice_2
+  const first = await login({ sub: 'sub-a', name: '앨리스(SSO)', preferred_username: 'alice' });
+  const link = /^\/\?link=(.+)$/.exec(first.location)[1];
+  assert.equal((await api(null, 'GET', `/api/auth/sso/pending?t=${link}`)).suggested, 'alice_2');
+  await assert.rejects(api(null, 'POST', '/api/auth/sso/link', { linkToken: link, mode: 'existing', username: 'alice', password: 'nope' }));
+  const linked = await api(null, 'POST', '/api/auth/sso/link', { linkToken: link, mode: 'existing', username: 'alice', password: 'secret12' });
+  const me = (await api(linked.token, 'GET', '/api/me')).user;
+  assert.equal(me.username, 'alice');
+  assert.equal(me.sso, true);
+  assert.equal(me.name, '앨리스(SSO)');
+  // 연결 토큰은 한 번만
+  await assert.rejects(api(null, 'POST', '/api/auth/sso/link', { linkToken: link, mode: 'new' }));
+  // 다시 로그인하면 바로 통과: 쿠키 + 1회용 코드로 토큰 받기
+  const again = await login({ sub: 'sub-a', name: '앨리스(SSO)', preferred_username: 'alice' });
+  assert.match(again.cookie, /pg_session=/);
+  const code = /^\/\?sso=(.+)$/.exec(again.location)[1];
+  const sess = await api(null, 'POST', '/api/auth/sso/session', { code });
+  assert.equal(sess.user.username, 'alice');
+  await assert.rejects(api(null, 'POST', '/api/auth/sso/session', { code }));
+  // 이미 다른 Begent 계정과 연결된 풀고 아이디는 다시 연결 못 함
+  const other = await login({ sub: 'sub-x', name: '남', preferred_username: 'xx' });
+  await assert.rejects(api(null, 'POST', '/api/auth/sso/link', { linkToken: /link=(.+)$/.exec(other.location)[1], mode: 'existing', username: 'alice', password: 'secret12' }), { status: 409 });
+  // AI 커넥터 동의 화면으로 돌아가는 로그인은 쿠키만 주고 그 주소로
+  const oa = await login({ sub: 'sub-a', name: '앨리스(SSO)' }, { ret: '/oauth/authorize?client_id=c1&x=1' });
+  assert.equal(oa.location, '/oauth/authorize?client_id=c1&x=1');
+  assert.match(oa.cookie, /pg_session=/);
+  // 새로 시작: 새 계정, 비밀번호로는 로그인 불가
+  const nw = await login({ sub: 'sub-k', name: '꼬마', preferred_username: 'kiddo' });
+  const made = await api(null, 'POST', '/api/auth/sso/link', { linkToken: /link=(.+)$/.exec(nw.location)[1], mode: 'new', role: 'student' });
+  assert.equal(made.user.username, 'kiddo');
+  assert.equal(made.user.sso, true);
+  await assert.rejects(api(null, 'POST', '/api/login', { username: 'kiddo', password: '!sso' }));
+  // SSO 사용자는 비밀번호를 앱에서 못 바꾸고, 이름은 Begent 계정을 따른다
+  await assert.rejects(api(made.token, 'PATCH', '/api/me', { currentPassword: 'x', newPassword: 'abcdef12' }));
+  assert.equal((await api(made.token, 'PATCH', '/api/me', { name: '바꿈', role: 'teacher' })).user.name, '꼬마');
+  // 로그아웃하면 SSO 로그아웃 주소를 준다
+  assert.match((await api(sess.token, 'POST', '/api/logout')).redirect, /\/logout\?client_id=pulgo/);
+  // 웹훅: 서명 확인, 이름 변경, 탈퇴 → 세션 끊김
+  const hook = async (ev, secret = 'whsec_test') => {
+    const raw = JSON.stringify({ id: crypto.randomUUID(), created: Math.floor(Date.now() / 1000), client_id: 'pulgo', ...ev });
+    const t = Math.floor(Date.now() / 1000);
+    const sig = crypto.createHmac('sha256', secret).update(`${t}.${raw}`).digest('hex');
+    return (await fetch(`${BASE}/auth/sso/webhook`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-sso-signature': `t=${t},v1=${sig}` }, body: raw })).status;
+  };
+  assert.equal(await hook({ type: 'user.deleted', data: { sub: 'sub-k' } }, 'wrong'), 401);
+  assert.equal(await hook({ type: 'user.updated', data: { sub: 'sub-k', name: '꼬마2' } }), 200);
+  assert.equal((await api(made.token, 'GET', '/api/me')).user.name, '꼬마2');
+  assert.equal(await hook({ type: 'user.deleted', data: { sub: 'sub-k' } }), 200);
+  await assert.rejects(api(made.token, 'GET', '/api/me'), { status: 401 });
+  // 아이디 로그인(LOCAL_LOGIN=on)도 그대로 된다
+  assert.ok((await api(null, 'POST', '/api/login', { username: 'bob', password: 'secret12' })).token);
+});
+
 sa?.close();
+sso.close();
 srv.kill();
 await new Promise((r) => srv.once('exit', r));
 try { fs.rmSync(DATA, { recursive: true, force: true }); } catch { /* Windows 에서 파일이 잠시 잠겨 있을 수 있다 */ }

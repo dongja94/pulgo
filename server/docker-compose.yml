@@ -7,6 +7,13 @@ services:
     environment:
       PUBLIC_URL: ${PUBLIC_URL:-https://pulgo.begentgroup.com}
       SIGNUP: ${SIGNUP:-on}
+      # Begent 통합 로그인(SSO). 값은 /opt/pulgo/.env 에만 (git 에 넣지 않는다). SSO_CLIENT_ID 가 있으면 켜진다
+      SSO_ISSUER: ${SSO_ISSUER:-https://sso.begentgroup.com}
+      SSO_CLIENT_ID: ${SSO_CLIENT_ID:-}
+      SSO_CLIENT_SECRET: ${SSO_CLIENT_SECRET:-}
+      SSO_WEBHOOK_SECRET: ${SSO_WEBHOOK_SECRET:-}
+      # 아이디·비밀번호 로그인: on | admin(관리자 비상용, SSO 켜면 기본) | off
+      LOCAL_LOGIN: ${LOCAL_LOGIN:-}
       # 영상통화 중계(TURN): 영상통화앱(chat.begentgroup.com)의 coturn 을 같이 쓴다. 없으면 STUN 만
       TURN_HOST: ${TURN_HOST:-}
       TURN_PORT: ${TURN_PORT:-3478}

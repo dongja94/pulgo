@@ -76,10 +76,11 @@ class NativeBridge(private val act: MainActivity) {
     fun stopListen() = act.voice.stopListen()
 
     @JavascriptInterface
-    fun getToken(): String = prefs.getString("token", "") ?: ""
+    // 로그인 토큰은 풀고 화면에서만 (앱 안에서 연 Begent 계정 로그인 화면 등 다른 주소에는 주지 않는다)
+    fun getToken(): String = if (act.onOurPage) prefs.getString("token", "") ?: "" else ""
 
     @JavascriptInterface
     fun setToken(token: String) {
-        prefs.edit().putString("token", token).apply()
+        if (act.onOurPage) prefs.edit().putString("token", token).apply()
     }
 }

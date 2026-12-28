@@ -396,3 +396,11 @@ body, .md { word-break: keep-all; }
 .ai-opt .small { opacity: .7; }
 .ai-limits { border-left: 4px solid #f59e0b; background: color-mix(in srgb, #f59e0b 8%, transparent); padding: 8px 12px; border-radius: 8px; margin: 8px 0; }
 .ai-limits ul { margin: 4px 0 6px; padding-left: 20px; }
+
+/* Begent 계정(SSO) 로그인 */
+.login-box .sso-btn { text-align: center; text-decoration: none; margin: 8px 0; }
+.login-box.wide { width: min(520px, 100%); gap: 4px; }
+.login-box.wide .card { margin: 8px 0; }
+.login-local { display: flex; flex-direction: column; }
+.login-more { margin-top: 12px; }
+.login-more summary { cursor: pointer; color: var(--muted, #6b7280); }

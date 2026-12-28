@@ -92,8 +92,22 @@ async function route() {
 window.addEventListener('hashchange', route);
 
 // ---------- 로그인 ----------
-function viewLogin() {
+// Begent 계정(SSO)이 켜져 있으면 "Begent 계정으로 로그인" 버튼. 아이디·비밀번호 폼은 서버 설정(localLogin)에 따라
+let authConf = null;
+async function loadAuthConf() {
+  if (!authConf) { try { authConf = await get('/api/auth/config'); } catch { authConf = { sso: false, localLogin: 'on', signup: true }; } }
+  return authConf;
+}
+const brand = () => h('div', { class: 'login-brand' }, h('img', { src: '/icon-192.png', alt: '' }), h('h1', { text: '풀고' }), h('p', { text: '개념 → 문제 → 종합테스트, S펜으로 풀고 친구와 함께 공부해요' }));
+function loggedIn(r) {
+  session.set(r.token, r.user);
+  native?.setToken?.(r.token);
+  start();
+}
+
+async function viewLogin() {
   clear(app);
+  const conf = await loadAuthConf();
   let mode = 'login';
   const id = h('input', { autocomplete: 'username', placeholder: '아이디 (영문 소문자·숫자)', autocapitalize: 'none' });
   const pw = h('input', { type: 'password', autocomplete: 'current-password', placeholder: '비밀번호' });
@@ -101,13 +115,11 @@ function viewLogin() {
   const role = h('select', {}, h('option', { value: 'student', text: '학생' }), h('option', { value: 'teacher', text: '선생님·부모님' }));
   const err = h('p', { class: 'error' });
   const extra = h('div', { class: 'signup-only' }, h('label', { class: 'field' }, '이름', name), h('label', { class: 'field' }, '나는', role));
-  const btn = h('button', { class: 'btn primary big', text: '로그인' });
-  const toggle = h('button', { class: 'link', text: '처음이에요 → 회원가입' });
-  const form = h('form', { class: 'login-box' },
-    h('div', { class: 'login-brand' }, h('img', { src: '/icon-192.png', alt: '' }), h('h1', { text: '풀고' }), h('p', { text: '개념 → 문제 → 종합테스트, S펜으로 풀고 친구와 함께 공부해요' })),
-    h('label', { class: 'field' }, '아이디', id), h('label', { class: 'field' }, '비밀번호', pw), extra, err, btn, toggle);
+  const btn = h('button', { class: `btn ${conf.sso ? '' : 'primary big'}`, text: '로그인' });
+  const toggle = conf.signup ? h('button', { class: 'link', text: '처음이에요 → 회원가입' }) : '';
+  const local = h('form', { class: 'login-local' }, h('label', { class: 'field' }, '아이디', id), h('label', { class: 'field' }, '비밀번호', pw), extra, err, btn, toggle);
   extra.hidden = true;
-  toggle.addEventListener('click', (e) => {
+  if (toggle) toggle.addEventListener('click', (e) => {
     e.preventDefault();
     mode = mode === 'login' ? 'signup' : 'login';
     extra.hidden = mode === 'login';
@@ -115,20 +127,68 @@ function viewLogin() {
     toggle.textContent = mode === 'login' ? '처음이에요 → 회원가입' : '이미 계정이 있어요 → 로그인';
     pw.autocomplete = mode === 'login' ? 'current-password' : 'new-password';
   });
-  form.addEventListener('submit', async (e) => {
+  local.addEventListener('submit', async (e) => {
     e.preventDefault();
     err.textContent = '';
     btn.disabled = true;
     try {
       const body = { username: id.value.trim().toLowerCase(), password: pw.value, device: deviceName() };
-      const r = mode === 'login' ? await post('/api/login', body) : await post('/api/signup', { ...body, name: name.value, role: role.value });
-      session.set(r.token, r.user);
-      native?.setToken?.(r.token);
-      start();
+      loggedIn(mode === 'login' ? await post('/api/login', body) : await post('/api/signup', { ...body, name: name.value, role: role.value }));
     } catch (ex) { err.textContent = ex.message; }
     btn.disabled = false;
   });
-  app.append(h('div', { class: 'login-page' }, form));
+
+  const box = h('div', { class: 'login-box' }, brand());
+  if (conf.sso) {
+    box.append(
+      h('a', { class: 'btn primary big sso-btn', href: '/auth/sso/start', text: 'Begent 계정으로 로그인' }),
+      h('p', { class: 'muted small', text: 'Begent 계정 하나로 풀고와 Begent 서비스를 모두 씁니다. 계정이 없으면 로그인 화면에서 가입할 수 있어요. 예전 풀고 아이디는 처음 로그인할 때 연결합니다.' }));
+    if (conf.localLogin === 'on') box.append(h('details', { class: 'login-more' }, h('summary', { text: '풀고 아이디로 로그인' }), local));
+    else if (conf.localLogin === 'admin') box.append(h('details', { class: 'login-more' }, h('summary', { text: '관리자 비상 로그인' }), local));
+  } else {
+    btn.className = 'btn primary big';
+    box.append(local);
+  }
+  app.append(h('div', { class: 'login-page' }, box));
+}
+
+// Begent 계정으로 처음 들어온 사람: 예전 풀고 아이디 연결 또는 새로 시작
+async function viewLink(linkToken) {
+  clear(app);
+  let info;
+  try { info = await get(`/api/auth/sso/pending?t=${encodeURIComponent(linkToken)}`); } catch (e) {
+    app.append(h('div', { class: 'login-page' }, h('div', { class: 'login-box' }, brand(), h('p', { class: 'error', text: e.message }),
+      h('a', { class: 'btn primary big', href: '/auth/sso/start', text: '다시 로그인' }))));
+    return;
+  }
+  const done = (r) => {
+    if (r.returnTo?.startsWith('/oauth/')) { location.href = r.returnTo; return; }
+    loggedIn(r);
+  };
+  const id = h('input', { autocomplete: 'username', placeholder: '예전 풀고 아이디', autocapitalize: 'none' });
+  const pw = h('input', { type: 'password', autocomplete: 'current-password', placeholder: '비밀번호' });
+  const err1 = h('p', { class: 'error' });
+  const role = h('select', {}, h('option', { value: 'student', text: '학생' }), h('option', { value: 'teacher', text: '선생님·부모님' }));
+  const err2 = h('p', { class: 'error' });
+  const existing = h('form', { class: 'card' },
+    h('h2', { text: '예전에 풀고를 썼어요' }),
+    h('p', { class: 'muted small', text: '예전 아이디·비밀번호를 한 번만 확인하면, 그동안 만든 문제집·풀이 기록·친구를 그대로 씁니다.' }),
+    h('label', { class: 'field' }, '아이디', id), h('label', { class: 'field' }, '비밀번호', pw), err1,
+    h('button', { class: 'btn primary', text: '연결하고 시작' }));
+  existing.addEventListener('submit', async (e) => {
+    e.preventDefault(); err1.textContent = '';
+    try { done(await post('/api/auth/sso/link', { linkToken, mode: 'existing', username: id.value.trim().toLowerCase(), password: pw.value, device: deviceName() })); } catch (ex) { err1.textContent = ex.message; }
+  });
+  const fresh = h('div', { class: 'card' },
+    h('h2', { text: '처음이에요' }),
+    h('p', { class: 'muted small', text: `새 풀고 계정을 만듭니다. 친구가 나를 찾을 아이디는 ${info.suggested} 입니다.` }),
+    h('label', { class: 'field' }, '나는', role), err2,
+    h('button', { class: 'btn', text: '새로 시작하기', onclick: async () => {
+      err2.textContent = '';
+      try { done(await post('/api/auth/sso/link', { linkToken, mode: 'new', role: role.value, device: deviceName() })); } catch (ex) { err2.textContent = ex.message; }
+    } }));
+  app.append(h('div', { class: 'login-page' }, h('div', { class: 'login-box wide' }, brand(),
+    h('p', { text: `${info.name || info.username} 님, 환영합니다!` }), existing, fresh)));
 }
 
 // ---------- 홈 ----------
@@ -576,12 +636,14 @@ async function viewSettings(el) {
   el.append(h('div', { class: 'page-head' }, h('h1', { text: '⚙️ 설정' })),
     h('section', { class: 'card' }, h('h2', { text: '내 정보' }),
       h('p', { class: 'muted', text: `아이디: ${me.username} (친구가 이 아이디로 나를 추가합니다)` }),
-      h('label', { class: 'field' }, '이름', name), h('label', { class: 'field' }, '나는', role),
+      me.sso ? h('p', {}, `이름: ${me.name} `, h('span', { class: 'muted small', text: '(Begent 계정의 이름을 씁니다)' })) : h('label', { class: 'field' }, '이름', name),
+      h('label', { class: 'field' }, '나는', role),
       h('button', { class: 'btn primary', text: '저장', onclick: async () => {
-        const r = await patch('/api/me', { name: name.value, role: role.value });
+        const r = await patch('/api/me', me.sso ? { role: role.value } : { name: name.value, role: role.value });
         state.me = r.user; session.set(session.token, r.user); toast('저장했어요');
       } }),
-      h('details', {}, h('summary', { text: '비밀번호 바꾸기' }), cur, npw, h('button', { class: 'btn', text: '바꾸기', onclick: async () => {
+      me.sso ? h('p', {}, h('a', { class: 'btn', href: authConf?.accountUrl || 'https://sso.begentgroup.com/account', target: '_blank', rel: 'noopener', text: '🔐 Begent 계정 관리 (이름·비밀번호·탈퇴)' })) : '',
+      me.sso ? '' : h('details', {}, h('summary', { text: '비밀번호 바꾸기' }), cur, npw, h('button', { class: 'btn', text: '바꾸기', onclick: async () => {
         try { await patch('/api/me', { currentPassword: cur.value, newPassword: npw.value }); toast('바꿨어요. 다른 기기는 다시 로그인해야 합니다'); cur.value = npw.value = ''; } catch (e) { toast(e.message, { kind: 'error' }); }
       } }))),
 
@@ -638,12 +700,14 @@ async function viewSettings(el) {
 }
 
 async function logout() {
-  try { await post('/api/logout'); } catch { /* 이미 끊김 */ }
+  let r = {};
+  try { r = await post('/api/logout'); } catch { /* 이미 끊김 */ }
   call.leave();
   disconnectLive();
   session.set('', null);
   native?.setToken?.('');
   state.me = null;
+  if (r.redirect) { location.href = r.redirect; return; } // Begent 계정에서도 로그아웃 → 풀고 처음 화면으로 돌아온다
   viewLogin();
 }
 
@@ -710,6 +774,7 @@ async function updateBadge() {
 
 // ---------- 시작 ----------
 async function start() {
+  loadAuthConf();
   try {
     const r = await get('/api/me');
     state.me = r.user;
@@ -730,11 +795,26 @@ async function start() {
 }
 
 globalEvents();
-if (native?.getToken && !session.token) {
-  const t = native.getToken();
-  if (t) session.set(t, null);
+// Begent 계정 로그인에서 돌아옴: ?sso=1회용코드 (세션 토큰 받기) / ?link=연결토큰 (처음 온 사람)
+async function boot() {
+  const qs = new URLSearchParams(location.search);
+  const sso = qs.get('sso'), link = qs.get('link');
+  if (sso || link) history.replaceState(null, '', '/' + location.hash);
+  if (link) return viewLink(link);
+  if (sso) {
+    try {
+      const r = await post('/api/auth/sso/session', { code: sso });
+      session.set(r.token, r.user);
+      native?.setToken?.(r.token);
+    } catch (e) { toast(e.message, { kind: 'error' }); }
+  }
+  if (native?.getToken && !session.token) {
+    const t = native.getToken();
+    if (t) session.set(t, null);
+  }
+  if (session.token) start(); else viewLogin();
 }
-if (session.token) start(); else viewLogin();
+boot();
 
 // 앱 셸(안드로이드)에서 링크로 열 때
 window.pulgoOpen = (path) => {

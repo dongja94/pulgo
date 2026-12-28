@@ -79,7 +79,7 @@ export function aiLabel(name) {
 }
 
 export function oauthRoutes(ctx) {
-  const { json, fail, clean, clientIp, origin, getAuth, checkLogin } = ctx;
+  const { json, fail, clean, clientIp, origin, getAuth, checkLogin, sso = false, localForm = true } = ctx;
   const base = (req) => process.env.PUBLIC_URL || origin(req);
   const resourceMeta = (req) => `${base(req)}/.well-known/oauth-protected-resource/mcp`;
 
@@ -174,9 +174,12 @@ export function oauthRoutes(ctx) {
     const auth = getAuth(req);
     const target = new URL(r.redirectUri).origin;
     const who = auth ? `<p class="oauth-who"><strong>${esc(auth.user.name || auth.user.username)}</strong> (${esc(auth.user.username)}) 계정으로 연결합니다.</p>` : '';
-    const login = auth ? '' : `<p class="muted">풀고 아이디로 로그인하세요.</p>
+    // 로그인 안 했으면: Begent 계정(SSO) 로그인 → 이 동의 화면으로 다시 돌아온다
+    const ssoBtn = !auth && sso ? `<p><a class="btn primary big" href="/auth/sso/start?return=${encodeURIComponent(r.again)}">Begent 계정으로 로그인</a></p>` : '';
+    const login = auth || !localForm ? '' : `<p class="muted">${sso ? '또는 ' : ''}풀고 아이디로 로그인하세요.</p>
 <label class="field">아이디<input name="username" autocomplete="username" required autofocus></label>
 <label class="field">비밀번호<input name="password" type="password" autocomplete="current-password" required></label>`;
+    const canAllow = !!auth || localForm;
     page(res, {
       title: '연결 허용',
       formTarget: target,
@@ -184,9 +187,9 @@ export function oauthRoutes(ctx) {
 <p>허용하면 <strong>${esc(r.clientName)}</strong> 가 대화 중에 아래 일을 할 수 있습니다.</p>
 <ul class="oauth-scopes"><li>내 문제집·공유받은 문제집과 지금 풀고 있는 위치, 풀이 노트 보기</li><li>내가 한 질문과 풀이 기록, 스터디 기록 보기</li><li>설명을 앱 화면으로 보내기</li><li>내가 부탁할 때 문제집·문제 만들기와 비슷한 문제 추가하기</li></ul>
 <p class="muted">문제집을 지우거나, 공유를 바꾸거나, 비밀번호를 바꾸는 일은 할 수 없습니다. 연결은 풀고 앱의 "설정 → Claude 연결" 에서 언제든 끊을 수 있습니다.</p>
-${who}${error ? `<p class="error">${esc(error)}</p>` : ''}
+${who}${error ? `<p class="error">${esc(error)}</p>` : ''}${ssoBtn}
 <form method="post" action="/oauth/authorize"><input type="hidden" name="rid" value="${esc(rid)}">${login}
-<div class="row oauth-actions"><button class="btn" name="action" value="deny" formnovalidate>거부</button><button class="btn primary" name="action" value="allow">허용</button></div></form>`,
+<div class="row oauth-actions"><button class="btn" name="action" value="deny" formnovalidate>거부</button>${canAllow ? '<button class="btn primary" name="action" value="allow">허용</button>' : ''}</div></form>`,
     });
   }
 
@@ -212,7 +215,7 @@ ${who}${error ? `<p class="error">${esc(error)}</p>` : ''}
     const rid = crypto.randomBytes(18).toString('base64url');
     requests.set(rid, {
       clientId: client.id, clientName: client.name, redirectUri, challenge,
-      state: p.get('state') || '', exp: Date.now() + REQUEST_MS,
+      state: p.get('state') || '', exp: Date.now() + REQUEST_MS, again: url.pathname + url.search,
     });
     consentPage(req, res, rid);
   }
@@ -232,6 +235,7 @@ ${who}${error ? `<p class="error">${esc(error)}</p>` : ''}
     };
     if (body.action !== 'allow') return finish({ error: 'access_denied' });
     let user = getAuth(req)?.user;
+    if (!user && !localForm) return consentPage(req, res, rid, '먼저 Begent 계정으로 로그인하세요');
     if (!user) {
       try {
         user = checkLogin(req, clean(body.username, 64), typeof body.password === 'string' ? body.password : '');

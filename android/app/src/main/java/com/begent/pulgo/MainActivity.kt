@@ -32,6 +32,9 @@ import androidx.core.view.WindowInsetsCompat
  * S펜 필기는 WebView 의 Pointer Events(pointerType "pen", 압력, 버튼)로 그대로 전달된다.
  */
 class MainActivity : ComponentActivity() {
+    private val SSO_HOST = "sso.begentgroup.com"
+    /** 지금 보이는 페이지가 풀고 서버인지 (네이티브 다리의 토큰 읽기·쓰기를 여기서만 허용) */
+    @Volatile var onOurPage = true
     private lateinit var web: WebView
     private val base: Uri = Uri.parse(BuildConfig.SERVER_URL)
     private var pendingPermission: PermissionRequest? = null
@@ -157,10 +160,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private inner class Client : WebViewClient() {
+        override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+            onOurPage = url != null && Uri.parse(url).host == base.host
+            super.onPageStarted(view, url, favicon)
+        }
+
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val u = request.url
-            // 풀고 서버(OAuth 동의 화면 포함)는 앱 안에서, 그 밖은 브라우저·다른 앱으로
-            if ((u.scheme == "https" || u.scheme == "http") && u.host == base.host) return false
+            // 풀고 서버(OAuth 동의 화면 포함)와 Begent 계정 로그인(SSO)은 앱 안에서, 그 밖은 브라우저·다른 앱으로
+            if ((u.scheme == "https" || u.scheme == "http") && (u.host == base.host || u.host == SSO_HOST)) return false
             openExternal(u.toString())
             return true
         }

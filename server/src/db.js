@@ -276,6 +276,10 @@ if (!hasCol('rooms', 'join_mode')) {
 }
 if (!hasCol('room_members', 'status')) db.exec("ALTER TABLE room_members ADD COLUMN status TEXT NOT NULL DEFAULT 'active'"); // active | pending
 
+// Begent 통합 로그인(SSO): OIDC sub 로 로컬 사용자에 연결한다. SSO 로 만든 사용자의 pw 는 '!sso' (로컬 로그인 불가)
+if (!hasCol('users', 'sso_sub')) db.exec('ALTER TABLE users ADD COLUMN sso_sub TEXT');
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_sso_sub ON users(sso_sub) WHERE sso_sub IS NOT NULL');
+
 // 설명에 풀이(solutions.code) 를 붙일 수 있게
 if (!db.prepare('PRAGMA table_info(explanations)').all().some((c) => c.name === 'solution')) {
   db.exec('ALTER TABLE explanations ADD COLUMN solution TEXT');

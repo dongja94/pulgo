@@ -3,7 +3,8 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { HttpError, json, readJson, clean, origin, clientIp } from './http.js';
-import { getAuth, checkLogin, authRoutes } from './auth.js';
+import { getAuth, checkLogin, authRoutes, SSO_ON, LOCAL_FORM } from './auth.js';
+import { ssoHandle, ssoRoutes } from './sso.js';
 import { live } from './live.js';
 import { workbookRoutes, serveAsset } from './workbooks.js';
 import { wrongnoteRoutes } from './wrongnote.js';
@@ -30,6 +31,7 @@ const add = (method) => (p, handler, opts = {}) => routes.push({ method, re: toR
 const r = { get: add('GET'), post: add('POST'), put: add('PUT'), patch: add('PATCH'), del: add('DELETE') };
 
 authRoutes(r);
+ssoRoutes(r);
 workbookRoutes(r);
 wrongnoteRoutes(r);
 langRoutes(r);
@@ -37,7 +39,7 @@ aiRoutes(r);
 socialRoutes(r);
 roomRoutes(r);
 
-const oauth = oauthRoutes({ json, fail: (s, m) => { throw new HttpError(s, m); }, clean, clientIp, origin, getAuth: (req) => getAuth(req), checkLogin });
+const oauth = oauthRoutes({ json, fail: (s, m) => { throw new HttpError(s, m); }, clean, clientIp, origin, getAuth: (req) => getAuth(req), checkLogin, sso: SSO_ON, localForm: LOCAL_FORM });
 const mcp = mcpRoutes({ oauth });
 
 // Claude 연결(OAuth) 관리
@@ -92,6 +94,7 @@ const server = http.createServer(async (req, res) => {
     // OAuth·MCP (CORS 는 각자 처리)
     if (p === '/mcp') return await mcp.handle(req, res);
     if (await oauth.handle(req, res, url)) return;
+    if (await ssoHandle(req, res, url)) return;
 
     setSecurityHeaders(res);
     if (p.startsWith('/api/') || p === '/health') {

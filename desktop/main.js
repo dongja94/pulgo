@@ -46,6 +46,10 @@ if (!app.requestSingleInstanceLock()) {
 function isOurs(url) {
   try { return new URL(url).origin === ORIGIN; } catch { return false; }
 }
+// Begent 계정 로그인(SSO) 화면은 창 안에서 연다 (로그인 → 풀고로 돌아옴)
+function isSso(url) {
+  try { return new URL(url).origin === 'https://sso.begentgroup.com'; } catch { return false; }
+}
 function trusted(e) {
   const url = e.senderFrame?.url || '';
   return isOurs(url) || url.startsWith('file:');
@@ -88,7 +92,7 @@ function createWindow() {
 
   const wc = win.webContents;
   wc.on('will-navigate', (e, url) => {
-    if (isOurs(url) || url.startsWith('file:')) return;
+    if (isOurs(url) || isSso(url) || url.startsWith('file:')) return;
     e.preventDefault();
     if (/^https?:/i.test(url)) shell.openExternal(url);
   });
