@@ -50,22 +50,6 @@ claude.ai → 설정 → 커넥터 → 커스텀 커넥터 추가 → 주소 `ht
 - 이름·비밀번호·탈퇴는 Begent 계정 관리(sso /account)에서. 역할(학생/선생님)은 풀고 설정에서.
 - 아이디·비밀번호 로그인은 `LOCAL_LOGIN` (on | admin | off, SSO 를 켜면 기본 admin = 관리자 비상용). API 토큰·MCP OAuth 는 그대로.
 - Android(1.0.5~)·PC(1.0.3~) 앱은 sso.begentgroup.com 을 앱 안에서 연다.
-- SSO client 관리: `ssh guest 'sudo docker exec sso node src/cli.js client get pulgo'`
-
-## 배포 (guest)
-
-```
-/opt/pulgo            서버 소스 + .env (PUBLIC_URL, HOST_PORT=8099, TURN_*, SSO_CLIENT_ID/SECRET, SSO_WEBHOOK_SECRET — git 에 넣지 않음)
-docker: pulgo         127.0.0.1:8099 → 3000, 볼륨 pulgo_pulgo-data(/data)
-nginx:  /etc/nginx/sites-available/pulgo.begentgroup.com  (Let's Encrypt)
-```
-
-업데이트:
-
-```sh
-cd server && tar czf - --exclude=./data --exclude=./node_modules --exclude=./test . \
-  | ssh guest 'sudo tar xzf - -C /opt/pulgo && cd /opt/pulgo && sudo docker compose up -d --build'
-```
 
 ## 빌드
 
