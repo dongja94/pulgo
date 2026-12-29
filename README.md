@@ -5,6 +5,7 @@ S펜으로 푸는 문제집 앱. 개념 설명 → 관련 문제 → 단원 종�
 - 웹앱: https://pulgo.begentgroup.com
 - Android 앱: `android/` (WebView 셸, 갤럭시탭 S펜 필기 그대로)
 - Windows 앱: `desktop/` (Electron, 트레이 상주·알림·화면 공유)
+- 내려받기 (Android·Windows): [Begent Store](https://store.begentgroup.com/#/app/app-3193cc)
 
 ## 기능
 
