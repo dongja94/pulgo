@@ -87,3 +87,7 @@ APK 는 debug 키로 서명합니다. `server/public/assetlinks.json` 의 지문
 cd server && npm start          # http://localhost:3000 (DATA_DIR=./data)
 npm test                        # 서버 스모크 테스트
 ```
+
+## 라이선스
+
+[MIT](LICENSE)
