@@ -38,7 +38,7 @@ const q = {
   // 스토어에 올린 내 문제집 (공유 또는 공개)
   listed: db.prepare(`SELECT ${WB_COLS} FROM workbooks w JOIN users u ON u.id = w.owner_id WHERE w.owner_id = ? AND w.visibility != 'private' ORDER BY w.updated_at DESC`),
   lastUsed: db.prepare('SELECT updated_at FROM positions WHERE user_id = ? AND workbook_id = ?'),
-  publicList: db.prepare(`SELECT ${WB_COLS} FROM workbooks w JOIN users u ON u.id = w.owner_id WHERE w.visibility = 'public' ORDER BY w.updated_at DESC LIMIT 300`),
+  publicList: db.prepare(`SELECT ${WB_COLS} FROM workbooks w JOIN users u ON u.id = w.owner_id WHERE w.visibility = 'public' ORDER BY w.updated_at DESC`),
   isShared: db.prepare('SELECT 1 FROM workbook_shares WHERE workbook_id = ? AND user_id = ?'),
   inRoom: db.prepare('SELECT 1 FROM rooms r JOIN room_members m ON m.room_id = r.id WHERE r.workbook_id = ? AND m.user_id = ? AND m.status = \'active\' LIMIT 1'),
   sharesOf: db.prepare('SELECT u.username, u.name, u.role FROM workbook_shares s JOIN users u ON u.id = s.user_id WHERE s.workbook_id = ? ORDER BY u.username'),

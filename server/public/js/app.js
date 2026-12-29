@@ -276,7 +276,15 @@ async function viewStore(el, { tab }) {
         : tab === 'shared' ? '친구나 선생님이 공유한 문제집, 참가한 그룹스터디의 문제집이 여기에 보여요.'
           : tab === 'mine' ? '아직 스토어에 올린 문제집이 없어요. "📤 내 문제집 올리기" 를 눌러 보세요.' : '아직 올라온 문제집이 없어요.' })));
     }
-    for (const x of shown) grid.append(wbCard(x, { store: true }));
+    // 공개 문제집이 수백 권이라 60권씩 그린다
+    let n = 0;
+    const more = () => {
+      grid.querySelector('.store-more')?.remove();
+      for (const x of shown.slice(n, n + 60)) grid.append(wbCard(x, { store: true }));
+      n += 60;
+      if (n < shown.length) grid.append(h('button', { class: 'btn store-more', text: `더 보기 (${shown.length - n}권 더)`, onclick: more }));
+    };
+    more();
   };
   drawGrid();
 }

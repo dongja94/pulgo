@@ -101,6 +101,7 @@ body.online .live-dot { background: var(--brand); }
 .tab { border: 0; background: none; padding: 8px 14px; border-radius: 10px; cursor: pointer; color: var(--muted); min-height: 40px; display: inline-flex; align-items: center; }
 .tab.on { background: var(--ink); color: #fff; }
 .wb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; margin-top: 12px; }
+.store-more { grid-column: 1 / -1; justify-self: center; }
 .wb-row { display: flex; gap: 12px; overflow-x: auto; padding-bottom: 6px; } .wb-row .wb-card { min-width: 260px; }
 .wb-card { display: flex; gap: 12px; background: #fff; border-radius: var(--r); padding: 14px; box-shadow: var(--shadow); color: var(--ink); border: 1px solid transparent; }
 .wb-card:hover { border-color: var(--brand); }
