@@ -298,6 +298,8 @@ export async function viewStudy(el, { wbId, itemId }) {
     cardRedraw = null;
     if (curLang) content.append(langTools(bodyEl));
     if (item.listen) content.append(listenCard());
+    const ref = origRef();
+    if (ref) content.append(ref);
     content.append(bodyEl);
     if (item.listen && item.kind !== 'problem' && item.listen.script) content.append(scriptEl());
 
@@ -308,6 +310,21 @@ export async function viewStudy(el, { wbId, itemId }) {
         h('button', { class: 'btn primary', text: '이해했어요 → 다음', onclick: () => move(1) })));
     }
     content.scrollTop = 0;
+  }
+
+  // 비슷한 문제: 원래 문제와 바로 앞 문제의 지문을 펼쳐 볼 수 있게 ("앞의 시" 처럼 다른 문제를 가리키는 경우)
+  function origRef() {
+    if (!item.similarTo) return null;
+    const refers = /앞의|앞 문제|위의|위 글|위 시|위 지문|원래 문제|원문제/.test(item.body || '');
+    const o = flat.find((x) => x.id === item.similarTo);
+    const p = idx > 0 && flat[idx - 1].kind === 'problem' && flat[idx - 1].id !== o?.id ? flat[idx - 1] : null;
+    const card = (x, label, open) => h('details', { class: 'orig-ref', open },
+      h('summary', {}, `📄 ${label} 보기`, h('span', { class: 'muted small', text: ` — ${x.title || ''}` })),
+      mdEl(x.body || '', 'md item-body'),
+      x.choices?.length ? h('ol', { class: 'orig-choices' }, x.choices.map((c) => h('li', {}, h('span', { html: mdInline(c) })))) : null,
+      h('button', { class: 'btn small', text: `${label}로 가기`, onclick: () => { const k = flat.findIndex((y) => y.id === x.id); if (k >= 0) { idx = k; render(); } } }));
+    const cards = [o ? card(o, '원래 문제', refers && !p) : null, p ? card(p, '앞 문제', refers) : null].filter(Boolean);
+    return cards.length ? h('div', { class: 'orig-refs' }, cards) : null;
   }
 
   function answerArea() {

@@ -96,7 +96,7 @@ export const connectorPrompt = {
   question: (qid, text, item) => (aiCan('connector')
     ? `[풀고] ${text}\n\n풀고 커넥터의 get_current_study 로 내가 지금 보고 있는 문제(또는 개념)와 내 풀이 노트를 확인하고 설명해 줘. 정답을 바로 말하기보다 단계별로 이끌어 줘.${reply(qid)}`
     : `[풀고] 아래 문제에 대해 질문이 있어. 정답을 바로 말하기보다 단계별로 이끌어 줘. 수식은 $...$ 로 써 줘.\n\n${item ? problemText(item) : ''}\n\n[내 질문]\n${text}`),
-  similar: (itemId, n, extra) => `[풀고] 문제 ${itemId} 와 비슷한 문제 ${n}개를 만들어 줘${extra ? ` (${extra})` : ''}. 풀고 커넥터의 get_items 로 원래 문제를 보고, add_similar_problems(item_id=${itemId}) 로 앱에 넣어 줘. 정답과 해설도 꼭 넣어 줘.`,
+  similar: (itemId, n, extra) => `[풀고] 문제 ${itemId} 와 비슷한 문제 ${n}개를 만들어 줘${extra ? ` (${extra})` : ''}. 풀고 커넥터의 get_items 로 원래 문제를 보고, add_similar_problems(item_id=${itemId}) 로 앱에 넣어 줘. 정답과 해설도 꼭 넣어 줘. 문제마다 그 문제만 보고 풀 수 있게, 지문(시·글·자료)이 필요하면 문제 본문에 지문을 직접 넣어 줘 ("앞의 시" 처럼 원래 문제를 가리키지 말고).`,
   unitProblems: (unitId, n, extra) => `[풀고] 단원 ${unitId} 에 맞는 문제 ${n}개를 만들어 줘${extra ? ` (${extra})` : ''}. 풀고 커넥터의 get_items(unit_id=${unitId}) 로 단원 내용을 보고, add_items(unit_id=${unitId}) 로 넣어 줘. 정답과 해설, 힌트도 넣어 줘.`,
   // 내가 가진(구매한) 종이 문제집을 찍은 동영상·사진으로 만들기. 나만 보는 문제집으로 둔다 (저작권)
   fromBook: (where) => `[풀고] ${where ? `내 컴퓨터의 "${where}" 에 있는 동영상(또는 사진·PDF)` : '함께 올린 동영상(또는 사진)'}은 내가 구매한 문제집을 첫 페이지부터 끝 페이지까지 한 장씩 넘기며 찍은 거야.${where ? ' 그 파일을 열어서 보고,' : ''} 페이지 순서대로 단원·개념·문제를 옮겨서 풀고 문제집으로 만들어 줘.
@@ -235,7 +235,8 @@ const MAKER = `당신은 한국 초·중·고 교과 문제를 만드는 출제 
 - body 는 마크다운, 수식은 $...$.
 - 객관식(choice)은 choices 에 보기 4~5개(번호 없이), answer 는 1부터 세는 정답 번호("2"). 단답형(short)은 choices 를 빈 배열로, answer 는 정답(여러 표현이면 "3|셋"). 서술형(essay)은 answer 에 모범 답안.
 - explanation 에 풀이 과정을 단계별로, hints 에 힌트 1~2개.
-- 원래 문제와 숫자·상황을 바꾸어 같은 개념을 연습하게 하세요.`;
+- 원래 문제와 숫자·상황을 바꾸어 같은 개념을 연습하게 하세요.
+- 문제마다 그 문제만 보고 풀 수 있게 하세요. 지문(시·글·표·자료)이 필요하면 body 에 지문을 직접 넣고, "앞의 시"·"위 글" 처럼 다른 문제의 지문을 가리키지 마세요.`;
 
 // 비슷한 문제·단원 문제 만들기 (구조화 출력)
 export async function makeProblemsWithApi({ source, n = 3, request = '' }) {

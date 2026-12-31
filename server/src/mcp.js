@@ -345,7 +345,7 @@ export function mcpRoutes({ oauth }) {
     },
 
     add_similar_problems: {
-      description: '비슷한 문제를 만들어 앱에 넣는다. item_id 를 주면 그 문제와 비슷한 문제로, unit_id 만 주면 그 단원의 추가문제로. 누구의 문제집이든 이 학생에게만 보이는 개인 추가문제가 되고, 문제집 자체는 바뀌지 않는다. 앱에 바로 나타난다.',
+      description: '비슷한 문제를 만들어 앱에 넣는다. item_id 를 주면 그 문제와 비슷한 문제로, unit_id 만 주면 그 단원의 추가문제로. 누구의 문제집이든 이 학생에게만 보이는 개인 추가문제가 되고, 문제집 자체는 바뀌지 않는다. 앱에 바로 나타난다. 문제마다 그 문제만 보고 풀 수 있게 하고, 지문(시·글·자료)이 필요하면 body 에 직접 넣는다 ("앞의 시" 처럼 다른 문제를 가리키지 않는다).',
       inputSchema: {
         type: 'object',
         properties: {
