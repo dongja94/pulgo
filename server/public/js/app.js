@@ -219,7 +219,8 @@ async function viewHome(el) {
     h('a', { class: 'btn primary', href: '#/store', text: '🏪 스토어에서 받기' }),
     h('button', { class: 'btn', text: '＋ 새 문제집', onclick: newWorkbook }),
     h('button', { class: 'btn', text: '📥 파일 가져오기', onclick: importWorkbook }),
-    h('button', { class: 'btn ai', text: '🤖 AI 로 만들기', onclick: aiWorkbook }));
+    h('button', { class: 'btn ai', text: '🤖 AI 로 만들기', onclick: aiWorkbook }),
+    h('button', { class: 'btn', text: '📖 가진 문제집으로 만들기', onclick: bookGuide }));
   const notice = h('div');
   const filter = wbFilter('pulgo.shelfFilter', () => drawGrid());
   const grid = h('div', { class: 'wb-grid' });
@@ -436,6 +437,31 @@ async function aiWorkbook() {
   toast(sendToClaude(connectorPrompt.newWorkbook(topic)), { ms: 7000 });
 }
 
+// 내가 가진 종이 문제집을 동영상으로 찍어 AI 에게 풀고 문제집으로 만들어 달라고 하는 방법 + 저작권 안내
+const COPYRIGHT_NOTE = '구매한 문제집을 옮겨 만든 문제집은 나(와 함께 공부하는 가족)만 쓰세요. 친구에게 공유하거나 스토어에 전체 공개하면 출판사·저자의 저작권을 침해하는 저작권법 위반이 됩니다.';
+function bookGuide() {
+  const can = aiCanMake();
+  const step = (n, title, text, ...more) => h('div', { class: 'guide-step' }, h('strong', { text: `${n}. ${title}` }), h('p', { text }), ...more);
+  // 내 컴퓨터 파일을 열 수 있는 PC 프로그램: Claude 는 Claude 데스크톱, Gemini 는 Antigravity
+  const PC_APPS = { claude: 'Claude 데스크톱', gemini: 'Antigravity(Gemini)' };
+  const pcApps = [PC_APPS[aiConf.provider], ...Object.values(PC_APPS)].filter((x, i, a) => x && a.indexOf(x) === i);
+  const where = h('input', { placeholder: `예: D:\\문제집\\수학1-1.mp4  (${pcApps.join('·')} 에서 쓸 때만)` });
+  modal('📖 내가 가진 문제집으로 풀고 문제집 만들기', h('div', { class: 'book-guide' },
+    h('p', { text: '집에 있는 종이 문제집을 동영상으로 찍어 AI 에게 보내면, AI 가 풀고 문제집으로 만들어 등록해 줘요. 풀고에서 풀면 채점·오답노트·AI 설명을 모두 쓸 수 있어요.' }),
+    step(1, '📹 문제집 찍기', '첫 페이지부터 끝 페이지까지 한 장씩 넘기며 동영상으로 찍어요. 밝은 곳에서, 글자가 화면에 꽉 차게, 페이지마다 1~2초씩 멈춰 주세요. 정답·해설 페이지도 함께 찍으면 정답이 더 정확해져요. (동영상을 올릴 수 없는 AI 라면 페이지 사진을 여러 장 올려도 돼요.)'),
+    step(2, `🤖 ${aiName()} 에게 부탁하기`, `아래 "${aiName()} 에게 부탁 보내기" 를 누르면 부탁 글이 복사되고 ${aiName()} 가 열려요. ${aiName()} 에 풀고가 연결되어 있어야 해요 (⚙️ 설정 → AI 연결).`,
+      h('ul', {},
+        h('li', { text: `💻 PC 의 ${pcApps.join(' 또는 ')}: 찍은 동영상을 PC 로 옮기고, 아래 칸에 파일 위치(폴더나 파일 경로)를 적은 뒤 보내기를 누르세요. 위치가 든 부탁 글이 복사되니, 그 프로그램의 입력창에 붙여 넣어 보내면 AI 가 파일을 열어 보고 문제집을 만들어 줘요. 그 프로그램에도 풀고가 연결되어 있어야 해요. (웹 브라우저의 claude.ai·gemini.google.com 은 내 컴퓨터 파일을 열 수 없어요.) 사진 여러 장이면 사진이 든 폴더, PDF 도 돼요.` }),
+        h('li', { text: '📱 휴대폰·태블릿 앱: 위치 칸은 비워 두고 보내기를 누른 뒤, AI 앱에서 찍은 동영상을 첨부하고 부탁 글을 붙여 넣어 보내세요.' })),
+      h('label', { class: 'field' }, '파일 위치', where)),
+    step(3, '✅ 확인하고 고치기', '만들어진 문제집은 "내 문제집 → ✏️ 내가 만든" 에 나만 보기로 들어와요. 몇 문제 풀어 보고, 잘못 옮겨진 곳은 ✏️ 편집에서 고치세요. 문제집이 두꺼우면 단원 몇 개씩 나눠 찍어서 부탁하면 더 정확해요.'),
+    h('div', { class: 'notice-bar' }, h('strong', { text: '⚠️ 저작권 주의 ' }), COPYRIGHT_NOTE),
+    can ? null : h('p', { class: 'muted small', text: `지금 고른 ${aiName()} 는 풀고에 문제집을 넣을 수 없어요. ⚙️ 설정 → AI 연결에서 Claude 를 고르세요.` })), [
+    { label: '닫기' },
+    can ? { label: `${aiName()} 에게 부탁 보내기`, kind: 'primary', onClick: () => { toast(sendToClaude(connectorPrompt.fromBook(where.value.trim().replace(/^"|"$/g, ''))), { ms: 7000 }); } } : null,
+  ].filter(Boolean), { wide: true });
+}
+
 // ---------- 문제집 ----------
 async function viewWorkbook(el, { id }) {
   const wb = (await get(`/api/workbooks/${id}`)).workbook;
@@ -565,7 +591,8 @@ async function shareDialog(wb) {
     h('label', { class: 'check' }, h('input', { type: 'radio', name: 'vis', value: v, checked: wb.visibility === v }), l)));
   const users = userPicker({ initial: wb.sharedUsers || [], friends, onChange: (list) => { if (list.length) vis.querySelector('[value=users]').checked = true; } });
   modal(`📤 스토어 등록 · ${wb.title}`, h('div', {}, vis, h('div', { class: 'field' }, '공유할 친구', users.el),
-    h('p', { class: 'muted small', text: '공유받은 친구는 스토어의 "나에게 공유됨" 에서 받아 풀 수 있어요. 고칠 수는 없고, 풀이 기록은 각자 따로 저장됩니다.' })), [
+    h('p', { class: 'muted small', text: '공유받은 친구는 스토어의 "나에게 공유됨" 에서 받아 풀 수 있어요. 고칠 수는 없고, 풀이 기록은 각자 따로 저장됩니다.' }),
+    h('p', { class: 'notice-bar small', text: `⚠️ ${COPYRIGHT_NOTE}` })), [
     { label: '취소' },
     { label: '저장', kind: 'primary', onClick: async () => {
       const v = vis.querySelector('input:checked').value;

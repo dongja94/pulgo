@@ -340,6 +340,9 @@ body, .md { word-break: keep-all; }
 .shelf-filter { max-width: 240px; min-height: 40px; }
 .notice-bar { display: block; margin-top: 10px; padding: 10px 14px; border-radius: 10px; background: #fff7ed; color: #9a3412; border: 1px solid #fed7aa; }
 .notice-bar:hover { border-color: #fb923c; }
+.notice-bar.small { font-size: .85rem; margin-top: 6px; }
+.book-guide .guide-step { margin: 12px 0; padding: 10px 14px; border-radius: 10px; background: var(--soft, #f5f7fb); }
+.book-guide .guide-step p { margin: 4px 0 0; }
 .wb-info { position: relative; }
 .mini-progress { height: 6px; background: #f1f5f9; border-radius: 99px; overflow: hidden; margin-top: 4px; }
 .mini-progress > div { height: 100%; background: var(--brand); border-radius: 99px; }

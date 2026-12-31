@@ -98,6 +98,15 @@ export const connectorPrompt = {
     : `[풀고] 아래 문제에 대해 질문이 있어. 정답을 바로 말하기보다 단계별로 이끌어 줘. 수식은 $...$ 로 써 줘.\n\n${item ? problemText(item) : ''}\n\n[내 질문]\n${text}`),
   similar: (itemId, n, extra) => `[풀고] 문제 ${itemId} 와 비슷한 문제 ${n}개를 만들어 줘${extra ? ` (${extra})` : ''}. 풀고 커넥터의 get_items 로 원래 문제를 보고, add_similar_problems(item_id=${itemId}) 로 앱에 넣어 줘. 정답과 해설도 꼭 넣어 줘.`,
   unitProblems: (unitId, n, extra) => `[풀고] 단원 ${unitId} 에 맞는 문제 ${n}개를 만들어 줘${extra ? ` (${extra})` : ''}. 풀고 커넥터의 get_items(unit_id=${unitId}) 로 단원 내용을 보고, add_items(unit_id=${unitId}) 로 넣어 줘. 정답과 해설, 힌트도 넣어 줘.`,
+  // 내가 가진(구매한) 종이 문제집을 찍은 동영상·사진으로 만들기. 나만 보는 문제집으로 둔다 (저작권)
+  fromBook: (where) => `[풀고] ${where ? `내 컴퓨터의 "${where}" 에 있는 동영상(또는 사진·PDF)` : '함께 올린 동영상(또는 사진)'}은 내가 구매한 문제집을 첫 페이지부터 끝 페이지까지 한 장씩 넘기며 찍은 거야.${where ? ' 그 파일을 열어서 보고,' : ''} 페이지 순서대로 단원·개념·문제를 옮겨서 풀고 문제집으로 만들어 줘.
+- 단원은 문제집의 단원 그대로, 단원마다 개념 설명 → 문제 → 단원 끝 종합테스트(section "test") 순서로.
+- 문제 글과 보기는 문제집 그대로 옮기고, 객관식은 보기와 정답 번호를, 단답형은 정답을 넣어 줘.
+- 정답·해설 페이지가 있으면 그대로 쓰고, 없으면 직접 풀어서 정답과 해설을 넣어 줘.
+- 그림이 꼭 필요한 문제는 그림 내용을 글로 설명해 줘. 수식은 $...$ 로.
+- 풀고 커넥터의 create_workbook 으로 만들고, 분량이 많으면 add_unit·add_items 로 단원씩 나눠 넣어 줘.
+- 구매한 문제집이라 나만 볼 거야. 공개하거나 다른 사람과 공유하지 마.
+- 흐리거나 잘려서 읽기 어려운 페이지는 마지막에 알려 줘.`,
   newWorkbook: (topic) => `[풀고] "${topic}" 문제집을 만들어 줘. 단원마다 개념 설명 → 관련 문제 → 단원 끝 종합테스트(section "test") 순서로 구성하고, 문제마다 정답·해설·힌트를 넣어서 풀고 커넥터의 create_workbook 으로 올려 줘. 수식은 $...$ 로 써 줘.`,
   session: (sid) => (aiCan('write')
     ? `[풀고] 그룹스터디 세션 ${sid} 를 정리해 줘. 풀고 커넥터의 get_study_session(session_id=${sid}) 으로 기록을 읽고, 함께 푼 문제·배운 개념·헷갈렸던 점·다음에 할 일을 마크다운으로 정리해서 save_session_summary 로 저장해 줘.`
