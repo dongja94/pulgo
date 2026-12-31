@@ -466,9 +466,9 @@ function bookGuide() {
 
 // ---------- 문제집 ----------
 async function viewWorkbook(el, { id }) {
-  const wb = (await get(`/api/workbooks/${id}`)).workbook;
+  let wb = (await get(`/api/workbooks/${id}`)).workbook;
   const { flatten, itemIcon, statusIcon } = await import('./study.js');
-  const flat = flatten(wb);
+  let flat = flatten(wb);
   const startId = wb.position?.itemId && flat.some((x) => x.id === wb.position.itemId) ? wb.position.itemId : flat[0]?.id;
   const solved = Object.values(wb.stats).filter((s) => s.last === 1).length;
   const problems = flat.filter((x) => x.kind === 'problem').length;
@@ -493,18 +493,34 @@ async function viewWorkbook(el, { id }) {
         } }) : null))));
 
   const outline = h('div', { class: 'outline big' });
-  for (const u of wb.units) {
-    const tests = u.items.filter((x) => x.section === 'test');
-    const done = tests.filter((x) => wb.stats[x.id]?.last === 1).length;
-    outline.append(h('div', { class: 'ol-unit' }, h('span', { text: u.title }), tests.length ? h('span', { class: 'muted small', text: `종합테스트 ${done}/${tests.length}` }) : null));
-    if (u.summary) outline.append(h('p', { class: 'muted small unit-sum', text: u.summary }));
-    for (const it of flat.filter((x) => x.unit.id === u.id)) {
-      outline.append(h('a', { class: `ol-item ${it.id === wb.position?.itemId ? 'on' : ''}`, href: `#/s/${wb.id}/${it.id}` },
-        h('span', { text: itemIcon(it) }), h('span', { class: 'grow', text: it.title || '(제목 없음)' }),
-        it.personal ? h('span', { class: 'badge extra', text: '나만' }) : null,
-        h('span', { text: statusIcon(wb.stats[it.id]) }), wb.comments[it.id] ? h('span', { class: 'muted small', text: `💬${wb.comments[it.id]}` }) : null));
+  const fillOutline = () => {
+    clear(outline);
+    for (const u of wb.units) {
+      const tests = u.items.filter((x) => x.section === 'test');
+      const done = tests.filter((x) => wb.stats[x.id]?.last === 1).length;
+      outline.append(h('div', { class: 'ol-unit' }, h('span', { text: u.title }), tests.length ? h('span', { class: 'muted small', text: `종합테스트 ${done}/${tests.length}` }) : null));
+      if (u.summary) outline.append(h('p', { class: 'muted small unit-sum', text: u.summary }));
+      for (const it of flat.filter((x) => x.unit.id === u.id)) {
+        outline.append(h('a', { class: `ol-item ${it.id === wb.position?.itemId ? 'on' : ''}`, href: `#/s/${wb.id}/${it.id}` },
+          h('span', { text: itemIcon(it) }), h('span', { class: 'grow', text: it.title || '(제목 없음)' }),
+          it.personal ? h('span', { class: 'badge extra', text: '나만' }) : null,
+          h('span', { text: statusIcon(wb.stats[it.id]) }), wb.comments[it.id] ? h('span', { class: 'muted small', text: `💬${wb.comments[it.id]}` }) : null));
+      }
     }
-  }
+  };
+  fillOutline();
+  // 비슷한 문제 등 새 문제가 들어오면(AI 앱에 갔다 돌아온 경우 포함) 목차를 바로 다시 그린다
+  const refresh = async () => {
+    try {
+      wb = (await get(`/api/workbooks/${wb.id}`)).workbook;
+      flat = flatten(wb);
+      fillOutline();
+    } catch { /* 다음에 */ }
+  };
+  const offs = [
+    bus.on('items-added', (d) => { if (d.workbookId === wb.id) refresh(); }),
+    bus.on('resync', refresh),
+  ];
   const talk = h('div', { class: 'comments' });
   const input = h('textarea', { rows: 2, placeholder: '이 문제집에 대해 이야기해요 (질문, 공부 방법, 감상…)' });
   el.append(h('div', { class: 'two-col' },
@@ -529,6 +545,7 @@ async function viewWorkbook(el, { id }) {
     }
   }
   loadTalk();
+  return () => offs.forEach((off) => off());
 }
 
 // 사람 고르기: 아이디·이름으로 검색해서 실제로 있는 사람만 고른다 (아이디 오타 방지)
