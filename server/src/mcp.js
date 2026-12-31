@@ -20,7 +20,7 @@ const INSTRUCTIONS = `풀고(pulgo) 문제집 앱의 서버입니다. 사용자�
 - 앱에서 "Claude 에게 묻기" 로 보낸 질문은 get_pending_questions 로 확인할 수 있습니다.
 - 설명은 대화에도 쓰고, send_explanation 으로 앱 화면에도 보내세요 (question_id 가 있으면 함께). 앱에는 마크다운과 $수식$(KaTeX) 이 그대로 보입니다.
 - 학생에게 정답을 바로 알려 주기보다 개념을 짚고 단계별로 스스로 풀도록 이끄세요. 학생이 정답을 원하거나 이미 제출했으면 알려 주어도 됩니다. 학생의 노트에서 틀린 부분을 짚어 주세요.
-- "비슷한 문제 내줘" 는 add_similar_problems (문제 하나와 비슷하게, 또는 단원 전체 수준에 맞게). 앱에 바로 나타납니다.
+- "비슷한 문제 내줘"·복습 문제는 add_similar_problems (문제 하나와 비슷하게, 또는 단원 전체 수준에 맞게). 학생에게만 보이는 개인 추가문제로 들어가고 문제집 자체는 바뀌지 않습니다. 앱에 바로 나타납니다. (add_items 는 문제집을 고치는 것이라 비슷한 문제에는 쓰지 마세요.)
 - 문제집·단원을 새로 만들 때는 create_workbook, add_unit, add_items. 문제 하나는 {kind:"problem", section, title, body, type:"choice"|"short"|"essay", choices, answer, explanation, hints} 이고 개념 설명은 {kind:"concept", title, body} 입니다. 객관식 answer 는 1부터 세는 보기 번호("2"), 단답형은 정답 글자(여러 개 허용이면 "3|셋"), 서술형은 모범 답안입니다.
 - 단원 구성은 보통 개념 → 관련 문제 → (단원 끝) 종합테스트(section:"test") 순서입니다.
 - 듣기 문제(국어·영어 듣기평가): 문제·개념에 listen:{lang:"en"|"ko", script, plays} 를 넣으면 앱이 대본을 TTS 로 읽어 줍니다. 대본 줄마다 "M: …", "W: …"(또는 "남: …", "여: …", "A: …") 처럼 말하는 사람을 붙이면 목소리가 바뀝니다. 대본은 학생이 답을 낸 뒤에 보입니다. 본문에는 "대화를 듣고, 두 사람이 만날 장소로 알맞은 것은?" 처럼 지시문만 쓰세요. plays 는 들을 수 있는 횟수(기본 2, 0=제한 없음).
@@ -345,7 +345,7 @@ export function mcpRoutes({ oauth }) {
     },
 
     add_similar_problems: {
-      description: '비슷한 문제를 만들어 앱에 넣는다. item_id 를 주면 그 문제와 비슷한 문제로, unit_id 만 주면 그 단원의 추가문제로. 다른 사람의 문제집이면 이 학생에게만 보이는 개인 추가문제가 된다. 앱에 바로 나타난다.',
+      description: '비슷한 문제를 만들어 앱에 넣는다. item_id 를 주면 그 문제와 비슷한 문제로, unit_id 만 주면 그 단원의 추가문제로. 누구의 문제집이든 이 학생에게만 보이는 개인 추가문제가 되고, 문제집 자체는 바뀌지 않는다. 앱에 바로 나타난다.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -363,7 +363,7 @@ export function mcpRoutes({ oauth }) {
         if (!unitId) err('item_id 나 unit_id 가 필요합니다.');
         const probs = (a.problems || []).map((p) => ({ ...p, kind: 'problem' }));
         if (!probs.length) err('문제가 없습니다.');
-        const r = guard(() => addItems(auth, unitId, probs, { similarTo: similar, author: 'ai', personal: null }));
+        const r = guard(() => addItems(auth, unitId, probs, { similarTo: similar, author: 'ai', personal: true }));
         return `문제 ${r.ids.length}개를 "${r.workbook.title}" 의 단원 "${r.unit.title}" 에 ${r.personal ? '이 학생의 개인 추가문제로' : '추가문제로'} 넣었습니다 (번호 ${r.ids.join(', ')}). 앱에 바로 보입니다.`;
       },
     },

@@ -195,7 +195,9 @@ await step('MCP: 지금 문제 보기·설명 보내기·비슷한 문제', asyn
   const wb2 = (await api(A, 'GET', `/api/workbooks/${wb.id}`)).workbook;
   const added = wb2.units[0].items.find((i) => i.title === '비슷한 문제');
   assert.equal(added.section, 'extra');
-  assert.equal(added.answer, '2'); // 보기 글 → 번호
+  assert.equal(added.personal, true); // 내 문제집이어도 비슷한 문제는 나만 보는 추가문제
+  assert.ok(!wb2.units[0].items.some((i) => i.title === '비슷한 문제' && !i.personal));
+  assert.equal((await api(A, 'GET', `/api/workbooks/${wb.id}/export`)).units[0].items.some((i) => i.title === '비슷한 문제'), false); // 문제집 자체는 그대로
   // 공유받은 사람(B)이 비슷한 문제를 만들면 B 에게만 보인다
   const bt = (await api(B, 'POST', '/api/tokens', { name: 't' })).token;
   const r = await fetch(`${BASE}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${bt}` }, body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'add_items', arguments: { unit_id: unit1.id, items: [{ kind: 'problem', title: '밥 전용', body: 'x', type: 'short', answer: '1' }] } } }) });

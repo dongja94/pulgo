@@ -15,13 +15,24 @@ const SEC_LABEL = { main: '', test: '🏁 종합테스트', extra: '✨ 추가�
 const TYPE_LABEL = { choice: '객관식', short: '단답형', essay: '✍️ 서술형·논술', speak: '🎤 읽기', dictation: '✏️ 받아쓰기' };
 const AI_GRADED = ['essay', 'dictation']; // AI 가 채점하는 유형
 
-// 문제집의 항목을 보여 줄 순서로: 단원마다 본문 → 종합테스트 → 추가문제
+// 문제집의 항목을 보여 줄 순서로: 단원마다 본문 → 종합테스트 → 추가문제.
+// 비슷한 문제(similarTo)는 원래 문제 바로 다음에 둔다: 그 문제를 풀고 이어서 비슷한 문제를 푼다
 export function flatten(wb) {
   const out = [];
+  const order = { main: 0, test: 1, extra: 2 };
   for (const u of wb.units) {
-    const order = { main: 0, test: 1, extra: 2 };
     const items = [...u.items].sort((a, b) => order[a.section] - order[b.section]);
-    for (const it of items) out.push({ ...it, unit: u });
+    const ids = new Set(items.map((x) => x.id));
+    const after = new Map(); // 원래 문제 id → 비슷한 문제들 (만든 순서)
+    const base = [];
+    for (const it of items) {
+      if (it.similarTo && it.similarTo !== it.id && ids.has(it.similarTo)) {
+        if (!after.has(it.similarTo)) after.set(it.similarTo, []);
+        after.get(it.similarTo).push(it);
+      } else base.push(it);
+    }
+    const add = (it) => { out.push({ ...it, unit: u }); for (const s of after.get(it.id) || []) add(s); };
+    base.forEach(add);
   }
   return out;
 }
@@ -801,7 +812,7 @@ export async function viewStudy(el, { wbId, itemId }) {
       aiCanMake() ? h('option', { value: 'claude', text: `🤖 ${aiName()} 앱·웹에 부탁하기 (커넥터)` }) : null);
     if (!how.options.length) { toast(`${aiName()} 는 문제를 풀고에 넣을 수 없어요. 설정에서 API 키를 넣거나 AI 연결을 Claude 로 고르세요`, { kind: 'error', ms: 6000 }); return; }
     modal('✨ 비슷한 문제 만들기', h('div', {},
-      h('p', { class: 'muted', text: `"${item.title}" 와 비슷한 문제를 만들어 이 단원의 추가문제로 넣습니다. 다른 사람의 문제집이면 나에게만 보입니다.` }),
+      h('p', { class: 'muted', text: `"${item.title}" 와 비슷한 문제를 만들어 이 문제 바로 다음에 나만 보는 추가문제로 넣습니다. 문제집 자체는 바뀌지 않아요.` }),
       h('label', { class: 'field' }, '개수', n), h('label', { class: 'field' }, '요청 (선택)', extra), h('label', { class: 'field' }, '방법', how)), [
       { label: '취소' },
       { label: '만들기', kind: 'primary', onClick: async (close) => {
@@ -854,6 +865,7 @@ export async function viewStudy(el, { wbId, itemId }) {
   cleanups.push(bus.on('explanation', showNewExpl));
   // AI 앱에 갔다 돌아오면 연결이 끊겨 알림을 놓쳤을 수 있다: 기다리던 설명·채점을 다시 확인
   cleanups.push(bus.on('resync', async () => {
+    refreshItems().catch(() => {});
     if (waitQid) {
       try {
         const r = await get(`/api/explanations?itemId=${item.id}`);
@@ -867,16 +879,25 @@ export async function viewStudy(el, { wbId, itemId }) {
       } catch { /* 다음에 */ }
     }
   }));
-  cleanups.push(bus.on('items-added', async (d) => {
-    if (d.workbookId !== wb.id) return;
+  // 새로 들어온 문제를 다시 받아 목차·위치에 반영한다 (AI 앱에서 넣은 비슷한 문제 등)
+  let refreshing = null;
+  function refreshItems() {
+    refreshing ||= doRefresh().finally(() => { refreshing = null; });
+    return refreshing;
+  }
+  async function doRefresh() {
     const before = new Set(flat.map((x) => x.id));
     wb = (await get(`/api/workbooks/${wb.id}`)).workbook;
     flat = flatten(wb);
     idx = Math.max(0, flat.findIndex((x) => x.id === item.id));
     renderOutline();
-    const fresh = d.itemIds.filter((id) => !before.has(id));
-    if (fresh.length) toast(`새 문제 ${fresh.length}개가 들어왔어요`, { action: '풀기', onAction: () => { idx = flat.findIndex((x) => x.id === fresh[0]); render(); } });
-  }));
+    pos.textContent = `${idx + 1} / ${flat.length}`;
+    prevBtn.disabled = idx === 0;
+    nextBtn.disabled = idx === flat.length - 1;
+    const fresh = flat.filter((x) => !before.has(x.id)).map((x) => x.id);
+    if (fresh.length) toast(`새 문제 ${fresh.length}개가 들어왔어요`, { action: '풀기', ms: 8000, onAction: () => { idx = flat.findIndex((x) => x.id === fresh[0]); render(); } });
+  }
+  cleanups.push(bus.on('items-added', (d) => { if (d.workbookId === wb.id) refreshItems().catch(() => {}); }));
   cleanups.push(bus.on('position', (p) => {
     if (p.workbookId === wb.id && p.itemId !== item.id) {
       const k = flat.findIndex((x) => x.id === p.itemId);

@@ -336,11 +336,12 @@ export function addItemRaw(unitId, x, { personalUserId = null, similarTo = null,
   return Number(q.insertItem.run(unitId, ord, n.kind, n.section, n.title, n.body, JSON.stringify(n.data), personalUserId, similarTo, author, t, t).lastInsertRowid);
 }
 
-// AI·사용자가 만든 문제 여러 개 넣기. 고칠 수 없는 문제집이면 이 사람에게만 보이는 추가문제로
+// AI·사용자가 만든 문제 여러 개 넣기. 고칠 수 없는 문제집이면 이 사람에게만 보이는 추가문제로.
+// 비슷한 문제(similarTo)는 내 문제집이어도 항상 나만 보는 추가문제다: 문제집 자체는 그대로 둔다
 export function addItems(auth, unitId, list, { similarTo = null, author = '', personal = null } = {}) {
   const { u, w } = unitOf(auth, unitId, false);
   const edit = canEdit(auth, w);
-  const asPersonal = personal === null ? !edit : (personal || !edit);
+  const asPersonal = similarTo ? true : personal === null ? !edit : (personal || !edit);
   const ids = tx(() => (Array.isArray(list) ? list : []).slice(0, 50).map((x) => {
     const spec = { ...x };
     if (asPersonal || similarTo) spec.section = spec.section === 'test' && edit && !asPersonal ? 'test' : 'extra';

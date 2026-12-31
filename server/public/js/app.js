@@ -303,7 +303,9 @@ async function uploadToStore() {
 }
 
 // ---------- 학년·과목으로 고르기 (내 문제집·스토어) ----------
-const LEVELS = [['초', '초등'], ['중', '중학'], ['고', '고등']];
+const LEVELS = [['초', '초등'], ['중', '중학'], ['고', '고등'], ['기타', '기타']];
+// 학년 칸: 초·중·고로 시작하지 않는 학년(빈 학년, 유클리드 원론 같은 교양서)은 기타
+const levelOf = (g) => (/^[초중고]/.test(g || '') ? g[0] : '기타');
 const SUBJECT_GROUPS = [
   ['국어', /국어|독서|문학|언어|화법|작문/], ['수학', /수학|기하|대수|미적분|확률|통계/], ['영어', /영어/],
   ['사회', /사회|역사|한국사|세계사|지리/], ['과학', /과학|물리|화학|생명|지구/], ['도덕·윤리', /도덕|윤리/],
@@ -323,7 +325,7 @@ function wbFilter(key, onChange) {
   const chip = (label, on, onclick, n) => h('button', { class: `chip ${on ? 'on' : ''}`, onclick }, label, n !== undefined ? h('span', { class: 'chip-n', text: n }) : null);
   const match = (w, skip = '') => {
     const t = st.text.trim().toLowerCase();
-    return (skip === 'level' || !st.level || (w.grade || '').startsWith(st.level))
+    return (skip === 'level' || !st.level || levelOf(w.grade) === st.level)
       && (skip === 'grade' || !st.grade || w.grade === st.grade)
       && (skip === 'group' || !st.group || subjectGroup(w.subject) === st.group)
       && (skip === 'subject' || !st.subject || w.subject === st.subject)
@@ -336,10 +338,10 @@ function wbFilter(key, onChange) {
     // 학교
     rows.append(h('div', { class: 'chips' }, h('span', { class: 'filter-label', text: '학년' }),
       chip('전체', !st.level, () => { st.level = ''; st.grade = ''; save(); }),
-      LEVELS.filter(([l]) => all.some((w) => (w.grade || '').startsWith(l))).map(([l, name]) =>
-        chip(name, st.level === l, () => { st.level = st.level === l ? '' : l; st.grade = ''; save(); }, count('level', (w) => (w.grade || '').startsWith(l)))),
+      LEVELS.filter(([l]) => all.some((w) => levelOf(w.grade) === l)).map(([l, name]) =>
+        chip(name, st.level === l, () => { st.level = st.level === l ? '' : l; st.grade = ''; save(); }, count('level', (w) => levelOf(w.grade) === l))),
       st.level ? [h('span', { class: 'filter-sep', text: '›' }),
-        [...new Set(all.filter((w) => (w.grade || '').startsWith(st.level)).map((w) => w.grade))].sort((a, b) => gradeKey(a) - gradeKey(b)).map((g) =>
+        [...new Set(all.filter((w) => levelOf(w.grade) === st.level).map((w) => w.grade).filter(Boolean))].sort((a, b) => gradeKey(a) - gradeKey(b)).map((g) =>
           chip(g, st.grade === g, () => { st.grade = st.grade === g ? '' : g; save(); }, count('grade', (w) => w.grade === g)))] : null));
     // 과목
     const groups = [...SUBJECT_GROUPS.map(([g]) => g), '기타'].filter((g) => all.some((w) => subjectGroup(w.subject) === g));
