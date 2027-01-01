@@ -3,7 +3,7 @@ import { session, api, get, post, put, patch, del, bus, connectLive, disconnectL
 import { h, $, clear, toast, modal, ask, confirmBox, fmtTime, copyText, ring, native, platform, deviceName, openExternal, debounce } from './util.js';
 import { mdEl } from './md.js';
 import { call } from './rtc.js';
-import { aiConf, MODELS, MODEL_COST, AIS, aiName, aiCanMake, anyAiCanMake, chooseAi, sendToClaude, connectorPrompt } from './ai.js';
+import { aiConf, MODELS, MODEL_COST, AIS, aiName, aiCanMake, anyAiCanMake, chooseAi, syncConnectedAis, sendToClaude, connectorPrompt } from './ai.js';
 
 export const state = { me: null, friends: null, studying: null };
 export const go = (hash) => { if (location.hash === hash) route(); else location.hash = hash; };
@@ -106,6 +106,15 @@ function loggedIn(r) {
   session.set(r.token, r.user);
   native?.setToken?.(r.token);
   start();
+}
+
+// 서버에 풀고 커넥터가 연결된 AI 를 쓰는 AI 에 더한다 (Gemini·ChatGPT 에 연결해 두면 질문할 때 고를 수 있게)
+async function syncAis() {
+  try {
+    const r = await get('/api/ai/grants');
+    const added = syncConnectedAis(r.connected);
+    if (added.length) toast(`${added.map((k) => AIS[k].name).join('·')} 에도 풀고가 연결돼 있어서 쓰는 AI 에 더했어요. 질문·부탁할 때 고를 수 있어요`, { ms: 7000 });
+  } catch { /* 오프라인 */ }
 }
 
 async function viewLogin() {
@@ -249,6 +258,24 @@ async function viewHome(el) {
     drawGrid();
   };
   draw();
+  // 문제집이 새로 생기거나(AI 커넥터·다른 기기) 앱으로 돌아오면 다시 그린다
+  let again = null;
+  const redraw = () => {
+    clearTimeout(again);
+    again = setTimeout(() => {
+      if (!/^#\/?$/.test(location.hash || '#/') || !el.isConnected) return;
+      const y = window.scrollY;
+      route().then(() => window.scrollTo(0, y));
+    }, 300);
+  };
+  // 앱으로 돌아왔을 때는 목록이 바뀐 경우에만 (화면이 깜빡이지 않게)
+  const sig = (ws) => ws.map((w) => `${w.id}:${w.updatedAt || ''}`).join(',');
+  const recheck = async () => {
+    const r = await get('/api/workbooks?scope=shelf').catch(() => null);
+    if (r && sig(r.workbooks) !== sig(all)) redraw();
+  };
+  const offs = [bus.on('workbook-added', redraw), bus.on('resync', recheck)];
+  return () => { clearTimeout(again); offs.forEach((off) => off()); };
 }
 
 // ---------- 문제집 스토어: 내가 올린 것 + 나에게 공유된 것 + 전체 공개. 📥 받으면 '내 문제집' 에 들어간다 ----------
@@ -492,7 +519,7 @@ async function viewWorkbook(el, { id }) {
         wb.mine || wb.visibility === 'public' ? h('button', { class: 'btn', text: '👥 그룹스터디 만들기', onclick: () => createRoom(wb) }) : null,
         !wb.mine ? h('button', { class: `btn ${wb.inLibrary ? '' : 'primary'}`, text: wb.inLibrary ? '내 문제집에서 빼기' : '📥 받기 (내 문제집에 넣기)', onclick: async () => { if (await toggleLibrary(wb)) route(); } }) : null,
         !wb.mine ? h('button', { class: 'btn', text: '📄 복사해서 내 것으로', onclick: async () => { const r = await post(`/api/workbooks/${wb.id}/copy`); toast('복사했어요'); go(`#/w/${r.workbook.id}`); } }) : null,
-        h('button', { class: 'btn', text: '🤖 복습 문제 부탁', title: '틀린 문제를 보고 AI 가 약한 개념을 설명하고 복습 문제를 내 줍니다', onclick: () => toast(sendToClaude(connectorPrompt.review(wb.id)), { ms: 6000 }) }),
+        h('button', { class: 'btn', text: '🤖 복습 문제 부탁', title: '틀린 문제를 보고 AI 가 약한 개념을 설명하고 복습 문제를 내 줍니다', onclick: async () => { if (await chooseAi()) toast(sendToClaude(connectorPrompt.review(wb.id)), { ms: 6000 }); } }),
         h('a', { class: 'btn', href: `/api/workbooks/${wb.id}/export?token=${encodeURIComponent(session.token)}`, download: '', text: '⬇ 내보내기' }),
         wb.canEdit ? h('button', { class: 'btn danger', text: '🗑', title: '문제집 지우기', onclick: async () => {
           if (await confirmBox('문제집 지우기', `"${wb.title}" 를 지울까요? 풀이 기록도 함께 지워집니다.`, '지우기')) { await del(`/api/workbooks/${wb.id}`); go('#/'); }
@@ -795,6 +822,7 @@ async function viewSettings(el) {
 
   const loadGrants = async () => {
     const r = await get('/api/ai/grants');
+    if (syncConnectedAis(r.connected).length) drawAi();
     clear(grants);
     if (!r.grants.length) grants.append(h('p', { class: 'muted small', text: '아직 연결된 AI 가 없습니다.' }));
     for (const g of r.grants) grants.append(h('div', { class: 'list-row' }, h('span', { class: 'grow', text: `${g.name} · 마지막 사용 ${fmtTime(g.lastUsed || g.createdAt)}` }),
@@ -848,8 +876,13 @@ function globalEvents() {
     native?.notify?.('풀고', `${x.from?.name} 님의 질문`);
   });
   bus.on('items-added', (d) => {
-    if (state.studying?.wbId === d.workbookId) return;
+    if (state.studying?.wbId === d.workbookId || !d.itemIds?.length) return;
     toast(`✨ 새 문제 ${d.itemIds.length}개가 들어왔어요`, { action: '풀기', onAction: () => go(`#/s/${d.workbookId}/${d.itemIds[0]}`) });
+  });
+  // AI 커넥터가 만든 문제집 (다른 기기에서 만든 것도)
+  bus.on('workbook-added', (d) => {
+    if (d.origin !== 'ai') return;
+    toast(`📘 새 문제집 "${d.title}" 이 들어왔어요`, { action: '열기', ms: 8000, onAction: () => go(`#/w/${d.workbookId}`) });
   });
   bus.on('workbook-shared', (d) => toast(`📘 ${d.by} 님이 "${d.title}" 를 공유했어요. 스토어에서 받을 수 있어요`, { action: '스토어', onAction: () => go('#/store/shared') }));
   bus.on('room-request', (d) => toast(`🙋 ${d.name} 님이 그룹스터디 "${d.title}" 에 참가를 신청했어요`, { action: '보기', ms: 8000, onAction: () => go(`#/room/${d.code}`) }));
@@ -899,6 +932,7 @@ async function start() {
   shell();
   connectLive();
   updateBadge();
+  syncAis();
   // /r/코드 (스터디방 초대 링크), /w/번호 로 들어온 경우
   const m = /^\/(r|w)\/([a-z0-9]+)$/.exec(location.pathname);
   if (m) {

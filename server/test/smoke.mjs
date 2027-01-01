@@ -183,6 +183,21 @@ await step('OAuth 커넥터 연결: 등록 → 동의 → 코드 → 토큰 → 
   assert.ok(tok.access_token);
   const init = await fetch(`${BASE}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${tok.access_token}` }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } }) });
   assert.equal(init.status, 200);
+  // 연결된 AI 목록에 Gemini 가 잡힌다 (앱이 쓰는 AI 에 자동으로 더한다)
+  const g = await api(A, 'GET', '/api/ai/grants');
+  assert.ok(g.connected.includes('gemini'));
+  // 커넥터로 문제집을 만들면 앱에 workbook-added 가 간다 (내 문제집 화면을 다시 그리게)
+  const sa = await stream(A);
+  const made = await fetch(`${BASE}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${tok.access_token}` }, body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'create_workbook', arguments: { title: 'AI 문제집', units: [{ title: '1단원' }] } } }) }).then((r) => r.json());
+  assert.ok(!made.result.isError, JSON.stringify(made));
+  const ev = await sa.wait('workbook-added');
+  assert.equal(ev.title, 'AI 문제집');
+  assert.equal(ev.origin, 'ai');
+  sa.close();
+  const mine = await api(A, 'GET', '/api/workbooks?scope=shelf');
+  const w = mine.workbooks.find((x) => x.id === ev.workbookId);
+  assert.ok(w);
+  await api(A, 'DELETE', `/api/workbooks/${w.id}`);
 });
 
 await step('MCP: 지금 문제 보기·설명 보내기·비슷한 문제', async () => {

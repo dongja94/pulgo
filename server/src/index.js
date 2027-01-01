@@ -3,7 +3,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { HttpError, json, readJson, clean, origin, clientIp } from './http.js';
-import { getAuth, checkLogin, authRoutes, SSO_ON, LOCAL_FORM } from './auth.js';
+import { getAuth, checkLogin, authRoutes, connectorOut, SSO_ON, LOCAL_FORM } from './auth.js';
 import { ssoHandle, ssoRoutes } from './sso.js';
 import { live } from './live.js';
 import { workbookRoutes, serveAsset } from './workbooks.js';
@@ -43,7 +43,7 @@ const oauth = oauthRoutes({ json, fail: (s, m) => { throw new HttpError(s, m); }
 const mcp = mcpRoutes({ oauth });
 
 // Claude 연결(OAuth) 관리
-r.get('/api/ai/grants', (c) => ({ grants: oauth.listGrants(c.auth) }));
+r.get('/api/ai/grants', (c) => ({ grants: oauth.listGrants(c.auth), connected: oauth.connectedAis(c.auth.user.id, connectorOut(c.auth.user.id)?.id) }));
 r.del('/api/ai/grants/:id', (c) => { oauth.dropGrant(c.auth, c.p.id); return { ok: true }; });
 
 // 실시간 스트림

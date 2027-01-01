@@ -315,6 +315,12 @@ export function wbFull(w, auth) {
 
 // ---------- 만들기 (REST·MCP·가져오기 공용) ----------
 export function createWorkbook(userId, spec, origin = '') {
+  const id = createWorkbookRaw(userId, spec, origin);
+  // 다른 화면·기기(그리고 AI 커넥터로 만든 경우 앱)의 "내 문제집" 이 바로 다시 그려지게
+  live.toUser(userId, 'workbook-added', { workbookId: id, title: clean(spec.title, 120) || '새 문제집', origin });
+  return id;
+}
+function createWorkbookRaw(userId, spec, origin) {
   return tx(() => {
     const t = now();
     const id = Number(q.insertWb.run(userId, clean(spec.title, 120) || '새 문제집', clean(spec.subject, 40), clean(spec.grade, 40),

@@ -6,6 +6,7 @@ const KEY = 'pulgo.apiKey';
 const MODEL = 'pulgo.model';
 const PROVIDER = 'pulgo.ai'; // 기본(마지막으로 고른) AI
 const ENABLED = 'pulgo.ais'; // 쓰는 AI 들 (여러 개) — 질문할 때 이 중에서 고른다
+const SEEN = 'pulgo.aisSeen'; // 커넥터 연결을 본 AI (한 번 자동으로 켠 뒤, 사용자가 빼면 다시 켜지 않는다)
 const FOR = 'pulgo.connectorFor'; // AI 커넥터 계정을 따로 정했으면 내 아이디 (요청 글에 넣는다)
 // API 키 방식에서 쓰는 Claude 모델. 가격은 토큰 100만 개당 입력/출력 (Anthropic 가격표, 2026년 12월)
 export const MODELS = [
@@ -75,6 +76,20 @@ export const aiConf = {
   set forUser(v) { if (v) localStorage.setItem(FOR, v); else localStorage.removeItem(FOR); },
 };
 export const aiName = () => aiConf.ai.name;
+// 서버에 풀고 커넥터가 연결된 AI(예: Gemini·ChatGPT)를 처음 보면 쓰는 AI 에 자동으로 더한다
+export function syncConnectedAis(keys) {
+  let seen = [];
+  try { seen = JSON.parse(localStorage.getItem(SEEN) || '[]'); } catch {}
+  const fresh = (keys || []).filter((k) => AIS[k] && !seen.includes(k));
+  if (!fresh.length) return [];
+  const before = aiConf.enabled;
+  const had = !!localStorage.getItem(ENABLED);
+  // 아직 목록을 정한 적 없고 지금 기본 AI 가 연결돼 있지 않으면, 연결된 AI 들로 시작
+  const base = had || keys.includes(aiConf.provider) ? before : [];
+  aiConf.enabled = [...base, ...fresh];
+  localStorage.setItem(SEEN, JSON.stringify([...seen, ...fresh]));
+  return fresh.filter((k) => !before.includes(k));
+}
 export const aiCan = (cap) => aiConf.ai.caps[cap] !== false;
 const canMakeAi = (ai) => ai.caps.connector !== false && ai.caps.write !== false;
 

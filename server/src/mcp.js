@@ -2,6 +2,7 @@
 // Claude 가 지금 풀고 있는 문제·노트를 읽고, 설명을 앱 화면으로 보내고, 비슷한 문제·문제집을 만들어 올린다.
 import fs from 'node:fs';
 import { db } from './db.js';
+import { live } from './live.js';
 import { clean, int, json } from './http.js';
 import {
   wbq, canEdit, readableWb, readableItem, currentOf, itemOut, createWorkbook, addItems, noteImagePath, exportWb, normalizeItem,
@@ -396,6 +397,7 @@ export function mcpRoutes({ oauth }) {
         if (!canEdit(auth, w)) err('이 문제집의 주인만 단원을 더할 수 있습니다. 비슷한 문제는 add_similar_problems 를 쓰세요.');
         const unitId = Number(db.prepare('INSERT INTO units (workbook_id, ord, title, summary) VALUES (?, ?, ?, ?)').run(w.id, wbq.maxUnitOrd.get(w.id).m + 1, clean(a.title, 200), clean(a.summary, 2000)).lastInsertRowid);
         const r = a.items?.length ? guard(() => addItems(auth, unitId, a.items, { author: 'ai', personal: false })) : { ids: [] };
+        if (!r.ids.length) live.toUser(auth.user.id, 'items-added', { workbookId: w.id, unitId, itemIds: [] });
         return `단원 "${clean(a.title, 200)}" [${unitId}] 을 만들고 항목 ${r.ids.length}개를 넣었습니다.`;
       },
     },
