@@ -18,6 +18,9 @@
         <package android:name="com.openai.chatgpt" />
         <package android:name="com.google.android.apps.bard" />
         <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+        <intent>
             <action android:name="android.intent.action.SEND" />
             <data android:mimeType="text/plain" />
         </intent>
@@ -56,5 +59,16 @@
                 <data android:scheme="https" android:host="${pulgoHost}" android:pathPrefix="/w/" />
             </intent-filter>
         </activity>
+
+        <!-- 카메라 앱이 찍은 사진을 넘겨줄 곳 -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 </manifest>

@@ -23,6 +23,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
@@ -58,6 +60,41 @@ class MainActivity : ComponentActivity() {
         fileCallback = null
         cb.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(r.resultCode, r.data))
     }
+
+    // <input type="file" accept="image/*" capture> → 카메라를 바로 연다
+    private var photoUri: Uri? = null
+    private var pendingChooser: FileChooserRequest? = null
+    private class FileChooserRequest(val params: WebChromeClient.FileChooserParams)
+    private val takePicture = registerForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val cb = fileCallback ?: return@registerForActivityResult
+        fileCallback = null
+        val uri = photoUri
+        photoUri = null
+        cb.onReceiveValue(if (ok && uri != null) arrayOf(uri) else null)
+    }
+    private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        val req = pendingChooser ?: return@registerForActivityResult
+        pendingChooser = null
+        if (ok) openCamera(req.params) else openPicker(req.params)
+    }
+    private fun openPicker(params: WebChromeClient.FileChooserParams) {
+        try { pickFile.launch(params.createIntent()) } catch (_: ActivityNotFoundException) { fileCallback?.onReceiveValue(null); fileCallback = null }
+    }
+    private fun openCamera(params: WebChromeClient.FileChooserParams) {
+        try {
+            val dir = File(cacheDir, "camera").apply { mkdirs() }
+            dir.listFiles()?.forEach { if (System.currentTimeMillis() - it.lastModified() > 3600_000) it.delete() }
+            val file = File(dir, "photo-${System.currentTimeMillis()}.jpg")
+            val uri = FileProvider.getUriForFile(this, "$packageName.files", file)
+            photoUri = uri
+            takePicture.launch(uri)
+        } catch (_: Exception) {
+            photoUri = null
+            openPicker(params) // 카메라 앱이 없으면 갤러리
+        }
+    }
+    private fun wantsCamera(params: WebChromeClient.FileChooserParams): Boolean =
+        params.isCaptureEnabled && params.acceptTypes.any { it.isBlank() || it.startsWith("image/") }
 
     private val notifPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
@@ -209,6 +246,12 @@ class MainActivity : ComponentActivity() {
         override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
             fileCallback?.onReceiveValue(null)
             fileCallback = callback
+            if (wantsCamera(params)) {
+                // 매니페스트에 CAMERA 권한이 있으면 카메라 앱을 부를 때도 권한이 있어야 한다
+                if (has(Manifest.permission.CAMERA)) openCamera(params)
+                else { pendingChooser = FileChooserRequest(params); cameraPermission.launch(Manifest.permission.CAMERA) }
+                return true
+            }
             return try {
                 pickFile.launch(params.createIntent())
                 true
