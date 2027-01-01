@@ -332,7 +332,7 @@ ${who}${error ? `<p class="error">${esc(error)}</p>` : ''}${ssoBtn}
   const aiKey = (name) => ({ Claude: 'claude', ChatGPT: 'chatgpt', Gemini: 'gemini' }[aiLabel(name)] || null);
   const listGrants = (auth) => q.grantsOf.all(auth.user.id).map((g) => ({ id: g.id, name: g.client_name, ai: aiKey(g.client_name), createdAt: g.created_at, lastUsed: g.last_used }));
   // 풀고 커넥터가 연결된 AI (claude·chatgpt·gemini). 커넥터 계정을 함께 쓰면 그 계정의 연결도 센다
-  const connectedAis = (userId, connectorId) => [...new Set([userId, connectorId].filter(Boolean)
+  const connectedAis = (userId, connectorIds = []) => [...new Set([userId, ...connectorIds].filter(Boolean)
     .flatMap((id) => q.grantsOf.all(id).map((g) => aiKey(g.client_name)).filter(Boolean)))];
   function dropGrant(auth, id) {
     const r = q.deleteGrant.run(Number(id), auth.user.id);

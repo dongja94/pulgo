@@ -89,6 +89,27 @@ const q = {
   insertAttempt: db.prepare('INSERT INTO attempts (user_id, item_id, answer, correct, strokes, duration_ms, room_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'),
   attempt: db.prepare(`SELECT a.*, i.title AS item_title, i.kind, n.workbook_id, n.title AS unit_title, w.title AS workbook_title
     FROM attempts a JOIN items i ON i.id = a.item_id JOIN units n ON n.id = i.unit_id JOIN workbooks w ON w.id = n.workbook_id WHERE a.id = ?`),
+  // 감독관: 학생이 등록한 범위(전체·학년·과목·학년+과목) 안의 문제집 기록만. 학년 "초/중/고" 한 글자면 그 학교급 전체
+  studentAttempts: db.prepare(`SELECT a.id, a.item_id, a.answer, a.correct, a.duration_ms, a.room_id, a.created_at, length(a.strokes) > 2 AS has_strokes,
+      a.score, a.max_score, a.graded_by, a.graded_at, a.grade_requested_at, a.has_image,
+      i.title AS item_title, i.section, n.workbook_id, n.title AS unit_title, w.title AS workbook_title, w.grade AS workbook_grade, w.subject AS workbook_subject
+    FROM attempts a JOIN items i ON i.id = a.item_id JOIN units n ON n.id = i.unit_id JOIN workbooks w ON w.id = n.workbook_id
+    WHERE a.user_id = :u AND EXISTS (SELECT 1 FROM supervisors s WHERE s.student_id = a.user_id AND s.supervisor_id = :sup
+      AND (s.grade = '' OR w.grade = s.grade OR (length(s.grade) = 1 AND w.grade LIKE s.grade || '%'))
+      AND (s.subject = '' OR w.subject LIKE '%' || s.subject || '%'))
+    ORDER BY a.id DESC LIMIT 300`),
+  canSuperviseAttempt: db.prepare(`SELECT 1 FROM attempts a JOIN items i ON i.id = a.item_id JOIN units n ON n.id = i.unit_id JOIN workbooks w ON w.id = n.workbook_id
+    WHERE a.id = :a AND EXISTS (SELECT 1 FROM supervisors s WHERE s.student_id = a.user_id AND s.supervisor_id = :sup
+      AND (s.grade = '' OR w.grade = s.grade OR (length(s.grade) = 1 AND w.grade LIKE s.grade || '%'))
+      AND (s.subject = '' OR w.subject LIKE '%' || s.subject || '%'))`),
+  supervisorsOf: db.prepare(`SELECT s.id, s.grade, s.subject, s.created_at, u.id AS uid, u.username, u.name, u.role FROM supervisors s JOIN users u ON u.id = s.supervisor_id
+    WHERE s.student_id = ? AND u.pw != '!deleted' ORDER BY u.username, s.grade, s.subject`),
+  studentsOf: db.prepare(`SELECT s.grade, s.subject, u.id AS uid, u.username, u.name, u.role FROM supervisors s JOIN users u ON u.id = s.student_id
+    WHERE s.supervisor_id = ? AND u.pw != '!deleted' ORDER BY u.name, u.username, s.grade, s.subject`),
+  insertSupervisor: db.prepare('INSERT OR IGNORE INTO supervisors (student_id, supervisor_id, grade, subject, created_at) VALUES (?, ?, ?, ?, ?)'),
+  deleteSupervisor: db.prepare('DELETE FROM supervisors WHERE id = ? AND student_id = ?'),
+  leaveStudent: db.prepare('DELETE FROM supervisors WHERE student_id = ? AND supervisor_id = ?'),
+  isSupervisor: db.prepare('SELECT 1 FROM supervisors WHERE student_id = ? AND supervisor_id = ?'),
   attemptsOf: db.prepare(`SELECT a.id, a.item_id, a.answer, a.correct, a.duration_ms, a.room_id, a.created_at, length(a.strokes) > 2 AS has_strokes,
       a.score, a.max_score, a.graded_by, a.graded_at, a.grade_requested_at, a.has_image,
       i.title AS item_title, i.section, n.workbook_id, n.title AS unit_title, w.title AS workbook_title
@@ -460,6 +481,21 @@ function storeOf(auth) {
 }
 
 // ---------- REST ----------
+// ----- 감독관 도우미 -----
+export const scopeLabel = (grade, subject) => (grade || subject ? [grade ? ({ 초: '초등 전체', 중: '중등 전체', 고: '고등 전체' }[grade] || grade) : '', subject].filter(Boolean).join(' ') : '전체');
+const supOut = (x) => ({ id: x.id, grade: x.grade, subject: x.subject, scope: scopeLabel(x.grade, x.subject), user: { id: x.uid, username: x.username, name: x.name || x.username, role: x.role || 'student' } });
+// 관리학생: 학생마다 범위를 모은다
+export function studentsOf(supId) {
+  const m = new Map();
+  for (const x of q.studentsOf.all(supId)) {
+    if (!m.has(x.uid)) m.set(x.uid, { id: x.uid, username: x.username, name: x.name || x.username, role: x.role || 'student', scopes: [] });
+    m.get(x.uid).scopes.push(scopeLabel(x.grade, x.subject));
+  }
+  return [...m.values()];
+}
+export const supervisorsOf = (studentId) => q.supervisorsOf.all(studentId).map(supOut);
+const canSupervise = (auth, attemptId) => !!q.canSuperviseAttempt.get({ a: attemptId, sup: auth.user.id });
+
 export function workbookRoutes(r) {
   r.get('/api/workbooks', (c) => {
     const scope = c.url.searchParams.get('scope') || 'mine';
@@ -731,7 +767,9 @@ export function workbookRoutes(r) {
     const answer = clean(b.answer, 5000);
     const correct = grade(d, answer);
     const strokes = JSON.stringify(Array.isArray(b.strokes) ? b.strokes : []);
-    if (AI_GRADED.includes(d.type) && !answer && !(Array.isArray(b.strokes) && b.strokes.length)) fail(400, d.type === 'dictation' ? '칸에 받아쓴 글씨가 없습니다' : '답을 쓰세요 (타자나 노트에 손글씨로)');
+    // 종이에 쓴 답을 사진으로 낸 경우(photo)는 글씨 대신 사진이 답안이다
+    const photo = !!b.photo && typeof b.image === 'string' && b.image.startsWith('data:image/png');
+    if (AI_GRADED.includes(d.type) && !answer && !photo && !(Array.isArray(b.strokes) && b.strokes.length)) fail(400, d.type === 'dictation' ? '칸에 받아쓴 글씨가 없습니다' : '답을 쓰세요 (타자나 노트에 손글씨로)');
     const id = Number(q.insertAttempt.run(c.auth.user.id, it.id, answer, correct, strokes, Math.max(0, int(b.durationMs, 0)), int(b.roomId), now()).lastInsertRowid);
     if (AI_GRADED.includes(d.type) && b.image && saveDataUrlPng(attemptImagePath(id), b.image)) q.setAttemptImage.run(id);
     const score = d.type === 'speak' ? compare(d.speak?.text || d.answer, answer).score : undefined;
@@ -741,15 +779,46 @@ export function workbookRoutes(r) {
     const s = c.url.searchParams;
     return { attempts: q.attemptsOf.all({ u: c.auth.user.id, w: int(s.get('workbookId')), i: int(s.get('itemId')) }) };
   });
+  // ----- 감독관 (선생님·부모님) -----
+  // 학생 쪽: 내 기록을 볼 감독관 등록. grade·subject 가 비면 전체
+  r.get('/api/me/supervisors', (c) => ({ supervisors: q.supervisorsOf.all(c.auth.user.id).map(supOut) }));
+  r.post('/api/me/supervisors', async (c) => {
+    const b = await c.body();
+    const u = userByName(clean(b.username, 40).replace(/^@/, ''));
+    if (!u || u.pw === '!deleted') fail(404, '그런 아이디가 없습니다');
+    if (u.id === c.auth.user.id) fail(400, '나 자신은 감독관으로 등록할 수 없습니다');
+    const grade = clean(b.grade, 20);
+    const subject = clean(b.subject, 40);
+    q.insertSupervisor.run(c.auth.user.id, u.id, grade, subject, now());
+    // 친구가 나오는 곳에 서로 보이게 친구로도 맺는다
+    db.prepare('INSERT OR IGNORE INTO friends (user_id, friend_id, created_at) VALUES (?, ?, ?), (?, ?, ?)').run(c.auth.user.id, u.id, now(), u.id, c.auth.user.id, now());
+    live.toUser(u.id, 'student-added', { user: { id: c.auth.user.id, username: c.auth.user.username, name: c.auth.user.name || c.auth.user.username }, scope: scopeLabel(grade, subject) });
+    return { supervisors: q.supervisorsOf.all(c.auth.user.id).map(supOut) };
+  });
+  r.del('/api/me/supervisors/:id', (c) => {
+    q.deleteSupervisor.run(int(c.p.id, -1), c.auth.user.id);
+    return { supervisors: q.supervisorsOf.all(c.auth.user.id).map(supOut) };
+  });
+  // 감독관 쪽: 관리학생 목록, 그 학생의 풀이 기록(범위 안만), 관리 그만두기
+  r.get('/api/students', (c) => ({ students: studentsOf(c.auth.user.id) }));
+  r.del('/api/students/:id', (c) => { q.leaveStudent.run(int(c.p.id, -1), c.auth.user.id); return { ok: true }; });
+  r.get('/api/students/:id/attempts', (c) => {
+    const sid = int(c.p.id, -1);
+    if (!q.isSupervisor.get(sid, c.auth.user.id)) fail(404, '관리학생이 아닙니다');
+    const st = studentsOf(c.auth.user.id).find((x) => x.id === sid);
+    return { student: st, attempts: q.studentAttempts.all({ u: sid, sup: c.auth.user.id }) };
+  });
+
   r.get('/api/attempts/:id', (c) => {
     const a = q.attempt.get(int(c.p.id, -1));
-    if (!a || a.user_id !== c.auth.user.id) fail(404, '기록이 없습니다');
-    const { it } = readableItem(c.auth, a.item_id);
+    if (!a || (a.user_id !== c.auth.user.id && !canSupervise(c.auth, a.id))) fail(404, '기록이 없습니다');
+    // 감독관은 학생의 문제집을 못 열 수도 있다(나만 보기): 기록에 딸린 문제는 그대로 보여 준다
+    const it = a.user_id === c.auth.user.id ? readableItem(c.auth, a.item_id).it : q.item.get(a.item_id);
     return { attempt: { ...a, strokes: parse(a.strokes, []) }, item: itemOut(it, true), grade: a.graded_at ? gradeOut(a) : null };
   });
   r.get('/api/attempts/:id/image.png', (c) => {
     const a = q.attempt.get(int(c.p.id, -1));
-    if (!a || a.user_id !== c.auth.user.id || !a.has_image) fail(404, '답안 그림이 없습니다');
+    if (!a || (a.user_id !== c.auth.user.id && !canSupervise(c.auth, a.id)) || !a.has_image) fail(404, '답안 그림이 없습니다');
     c.res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' });
     fs.createReadStream(attemptImagePath(a.id)).pipe(c.res);
   });

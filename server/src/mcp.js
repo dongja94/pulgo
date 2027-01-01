@@ -16,7 +16,7 @@ const PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 const VERSION = '1.0.0';
 
 const INSTRUCTIONS = `풀고(pulgo) 문제집 앱의 서버입니다. 사용자는 주로 초·중·고 학생이고, 갤럭시탭에서 S펜으로 문제를 풉니다.
-- 여러 학생이 한 AI 계정을 함께 쓸 수 있습니다 (예: 부모님 계정으로 커넥터에 로그인하고 아이들이 함께 씀). 요청 글에 "[풀고 ID: 아이디]" 가 있으면 그 학생의 요청이니 모든 풀고 도구에 user:"아이디" 를 넣으세요. 그 학생이 앱 설정에서 지금 로그인한 계정을 커넥터 계정으로 등록해 두었으면 그 학생 대신 처리됩니다. ID 가 없으면 user 를 비우세요 (로그인한 계정 본인). 누가 요청했는지 모르겠으면 list_my_students 로 함께 쓰는 학생을 보고 물어보세요.
+- 여러 학생이 한 AI 계정을 함께 쓸 수 있습니다 (예: 부모님 계정으로 커넥터에 로그인하고 아이들이 함께 씀). 요청 글에 "[풀고 ID: 아이디]" 가 있으면 그 학생의 요청이니 모든 풀고 도구에 user:"아이디" 를 넣으세요. 그 학생이 앱 설정에서 지금 로그인한 계정을 커넥터 계정으로 등록해 두었으면(학원·부모님 등 여러 계정 중 하나로) 그 학생 대신 처리됩니다. ID 가 없으면 user 를 비우세요 (로그인한 계정 본인). 누가 요청했는지 모르겠으면 list_my_students 로 함께 쓰는 학생을 보고 물어보세요.
 - "이 문제/이 개념 모르겠어", "지금 푸는 거" 라고 하면 get_current_study 로 지금 보고 있는 항목(개념/문제), 학생의 풀이 노트(그림), 제출 기록을 먼저 보세요.
 - 앱에서 "Claude 에게 묻기" 로 보낸 질문은 get_pending_questions 로 확인할 수 있습니다.
 - 설명은 대화에도 쓰고, send_explanation 으로 앱 화면에도 보내세요 (question_id 가 있으면 함께). 앱에는 마크다운과 $수식$(KaTeX) 이 그대로 보입니다.
@@ -28,7 +28,7 @@ const INSTRUCTIONS = `풀고(pulgo) 문제집 앱의 서버입니다. 사용자�
 - 읽기(발음) 문제: type:"speak", speak:{text:"읽을 문장", lang:"en", hide:false, pass:0.8}. 학생이 소리 내어 읽으면 음성 인식으로 맞힌 낱말 비율을 보고 pass 이상이면 정답입니다. hide:true 면 글을 숨기고 들려준 뒤 따라 말하게 합니다. 본문에는 "다음 문장을 소리 내어 읽어 보세요." 같은 지시문을 쓰세요.
 - 받아쓰기(초등 국어·영어): type:"dictation", dictation:{sentences:["문장1", …(최대 10개)], lang:"ko", repeat:5, gap:3}. 앱이 문장을 하나씩 번호와 함께 repeat 번(사이에 gap 초 쉬고) 불러 주고, 학생이 다 쓰고 '다음' 을 누르면 다음 문장을 부릅니다. 학생은 칸 공책에 손글씨로 씁니다. 학년 수준에 맞는 받침·띄어쓰기·문장부호 연습 문장을 쓰세요. 본문에는 "잘 듣고 칸에 바르게 쓰세요." 같은 지시문만. 한 회차를 문제 하나로, 1회·2회… 처럼 여러 문제로 만드세요.
 - 서술형·논술: type:"essay", answer 에 모범 답안, rubric 에 채점 기준(항목별 배점), maxScore 에 배점(기본 10). 학생 답(타자·손글씨 노트)은 AI 가 채점합니다.
-- 채점 요청: 학생이 앱에서 받아쓰기·서술형을 제출하고 "AI 채점" 을 부탁하면 get_grading_requests 로 답안 그림(받아쓰기 칸 공책·노트)과 정답·채점 기준을 보고, submit_grade 로 점수·문장별 결과·피드백을 앱에 보내세요. 받아쓰기는 문장마다 맞춤법·띄어쓰기·받침·문장부호까지 정확히 같으면 맞음이고, 글씨를 알아볼 수 없으면 틀림으로 보고 note 에 적으세요. 점수는 (맞은 문장 수 / 문장 수) × 100 입니다. 피드백은 초등학생에게 다정하게, 틀린 낱말은 바른 글자로 알려 주세요.
+- 채점 요청: 학생이 앱에서 받아쓰기·서술형을 제출하고 "AI 채점" 을 부탁하면 get_grading_requests 로 답안 그림(받아쓰기 칸 공책·노트, 또는 종이 공책에 쓴 것을 찍은 사진)과 정답·채점 기준을 보고, submit_grade 로 점수·문장별 결과·피드백을 앱에 보내세요. 받아쓰기는 문장마다 맞춤법·띄어쓰기·받침·문장부호까지 정확히 같으면 맞음이고, 글씨를 알아볼 수 없으면 틀림으로 보고 note 에 적으세요. 점수는 (맞은 문장 수 / 문장 수) × 100 입니다. 피드백은 초등학생에게 다정하게, 틀린 낱말은 바른 글자로 알려 주세요.
 - 영어·국어 문제집에서는 학생이 단어를 눌러 뜻을 보고(영어는 해석·읽어 주기도) 할 수 있으니, 지문은 평범한 문장으로 쓰면 됩니다.
 - 그룹스터디 기록은 list_study_sessions → get_study_session 으로 읽고 save_session_summary 로 정리를 남깁니다.`;
 
@@ -130,7 +130,7 @@ export function mcpRoutes({ oauth }) {
       noUser: true,
       run(auth) {
         const me = auth.via || auth.user;
-        const list = db.prepare("SELECT username, name FROM users WHERE connector_id = ? AND pw != '!deleted' ORDER BY username").all(me.id);
+        const list = db.prepare("SELECT u.username, u.name FROM user_connectors x JOIN users u ON u.id = x.user_id WHERE x.connector_id = ? AND u.pw != '!deleted' ORDER BY u.username").all(me.id);
         const head = `로그인한 계정: ${me.username}${me.name ? ` (${me.name})` : ''}`;
         if (!list.length) return `${head}\n이 계정을 커넥터 계정으로 등록한 학생이 없습니다. 학생이 풀고 앱의 설정 → AI 연결 → "AI 커넥터 계정" 에 ${me.username} 을 적으면 함께 쓸 수 있습니다.`;
         return `${head}\n함께 쓰는 학생 (도구에 user:"아이디" 로 넣으세요):\n${list.map((u) => `- ${u.username}${u.name && u.name !== u.username ? ` (${u.name})` : ''}`).join('\n')}`;
@@ -163,7 +163,7 @@ export function mcpRoutes({ oauth }) {
     },
 
     get_grading_requests: {
-      description: '학생이 앱에서 "AI 채점" 을 부탁한 받아쓰기·서술형(논술) 답안: 문제·정답(받아쓰기 문장)·채점 기준, 학생이 타자로 쓴 답, 답안 그림(받아쓰기 칸 공책 또는 손글씨 노트). 채점한 뒤 submit_grade 로 보내세요.',
+      description: '학생이 앱에서 "AI 채점" 을 부탁한 받아쓰기·서술형(논술) 답안: 문제·정답(받아쓰기 문장)·채점 기준, 학생이 타자로 쓴 답, 답안 그림(받아쓰기 칸 공책 또는 손글씨 노트, 종이에 써서 찍은 사진일 수도 있음). 채점한 뒤 submit_grade 로 보내세요.',
       inputSchema: { type: 'object', properties: { attempt_id: { type: 'integer', description: '특정 제출 기록 (없으면 채점을 기다리는 것들)' } } },
       annotations: { title: '채점 요청', readOnlyHint: true },
       run(auth, a) {
@@ -180,11 +180,11 @@ export function mcpRoutes({ oauth }) {
           const it = wbq.item.get(x.item_id);
           const d = parse(it?.data, {});
           const how = d.type === 'dictation'
-            ? `채점 방법: 그림의 번호 칸 줄마다 학생이 쓴 글을 읽고 정답 문장과 비교하세요 (맞춤법·띄어쓰기·받침·문장부호). submit_grade(attempt_id=${x.id}, score=맞은 문장 수/${d.dictation?.sentences.length || 0}×100, max_score=100, results=[{n, ok, written, answer, note}…], feedback)`
+            ? `채점 방법: 그림(앱의 칸 공책, 또는 종이 공책 사진)의 번호 줄마다 학생이 쓴 글을 읽고 정답 문장과 비교하세요 (맞춤법·띄어쓰기·받침·문장부호). submit_grade(attempt_id=${x.id}, score=맞은 문장 수/${d.dictation?.sentences.length || 0}×100, max_score=100, results=[{n, ok, written, answer, note}…], feedback)`
             : `채점 방법: 채점 기준에 따라 ${d.maxScore || 10}점 만점으로 매기고, 잘한 점·고칠 점을 feedback 에 쓰세요. submit_grade(attempt_id=${x.id}, score, max_score=${d.maxScore || 10}, feedback)`;
           content.push({ type: 'text', text: `제출 기록 ${x.id} (${fmtTime(x.created_at)})\n${it ? itemText(it) : '(문제 정보 없음)'}${x.answer ? `\n학생이 타자로 쓴 답:\n${x.answer}` : ''}\n${how}` });
           const img = x.has_image ? imageBlock(attemptImagePath(x.id)) : null;
-          if (img) content.push({ type: 'text', text: `제출 기록 ${x.id} 의 답안 그림 (${d.type === 'dictation' ? '받아쓰기 칸 공책, 줄 앞 숫자가 문장 번호' : '손글씨 노트'}):` }, img);
+          if (img) content.push({ type: 'text', text: `제출 기록 ${x.id} 의 답안 그림 (${d.type === 'dictation' ? '받아쓰기 칸 공책 또는 종이 공책 사진, 줄 앞 숫자가 문장 번호, 번호가 없으면 위에서부터 차례대로' : '손글씨 노트'}):` }, img);
           else if (d.type === 'dictation') content.push({ type: 'text', text: '(답안 그림이 없습니다)' });
         }
         if (list.length > 3) content.push({ type: 'text', text: `그 밖에 ${list.length - 3}개가 더 있습니다.` });
@@ -514,9 +514,10 @@ export function mcpRoutes({ oauth }) {
   const actAs = (auth, name) => {
     const want = clean(name, 40).replace(/^@/, '');
     if (!want || want === auth.user.username) return auth;
-    const u = db.prepare('SELECT id, username, name, connector_id, pw FROM users WHERE username = ?').get(want);
+    const u = db.prepare('SELECT id, username, name, pw FROM users WHERE username = ?').get(want);
     if (!u || u.pw === '!deleted') err(`풀고에 ${want} 계정이 없습니다.`);
-    if (u.connector_id !== auth.user.id) err(`${want} 님은 이 계정(${auth.user.username})을 AI 커넥터 계정으로 등록하지 않았습니다. ${want} 님이 풀고 앱의 설정 → AI 연결 → "AI 커넥터 계정" 에 ${auth.user.username} 을 적으면 대신 처리할 수 있습니다. 지금은 user 를 비우고 로그인한 계정으로만 처리할 수 있습니다.`);
+    // 학생이 커넥터 계정을 여러 개 등록할 수 있다 (학원 계정, 부모님 계정 …): 그중 하나면 된다
+    if (!db.prepare('SELECT 1 FROM user_connectors WHERE user_id = ? AND connector_id = ?').get(u.id, auth.user.id)) err(`${want} 님은 이 계정(${auth.user.username})을 AI 커넥터 계정으로 등록하지 않았습니다. ${want} 님이 풀고 앱의 설정 → AI 연결 → "AI 커넥터 계정" 에 ${auth.user.username} 을 적으면(여러 계정은 쉼표로) 대신 처리할 수 있습니다. 지금은 user 를 비우고 로그인한 계정으로만 처리할 수 있습니다.`);
     return { ...auth, user: { id: u.id, username: u.username, name: u.name || '', isAdmin: false }, via: auth.user };
   };
 

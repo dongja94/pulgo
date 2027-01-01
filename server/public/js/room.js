@@ -5,7 +5,7 @@ import { h, clear, toast, modal, ask, fmtTime, fmtDur, copyText, confirmBox } fr
 import { md, mdEl, mdInline } from './md.js';
 import { InkCanvas, inkToolbar } from './ink.js';
 import { call } from './rtc.js';
-import { aiConf, aiName, chooseAi, sendToClaude, connectorPrompt, summarizeWithApi } from './ai.js';
+import { aiConf, API_AIS, aiName, chooseAi, chooseApi, sendToClaude, connectorPrompt, summarizeWithApi } from './ai.js';
 import { state, go } from './app.js';
 import { flatten, itemIcon } from './study.js';
 import { msgEl } from './people.js';
@@ -406,13 +406,17 @@ export async function viewSession(el, { id }) {
     } });
     const viaClaude = h('button', { class: 'btn small', text: `🤖 ${aiConf.enabled.length > 1 ? 'AI' : aiName()} 에게 정리 부탁`, onclick: async () => { if (await chooseAi()) toast(sendToClaude(connectorPrompt.session(s.id)), { ms: 6000 }); } });
     const viaApi = aiConf.hasKey ? h('button', { class: 'btn small', text: '⚡ 바로 정리', onclick: async (e) => {
+      const p = await chooseApi();
+      if (!p) return;
       e.target.disabled = true;
       e.target.textContent = '정리하는 중…';
       try {
         const tr = await get(`/api/sessions/${s.id}/transcript`);
-        const out = await summarizeWithApi(tr.text, s.roomTitle);
-        await put(`/api/sessions/${s.id}/summary`, { text: out, by: 'Claude' });
-        drawSummary(out, 'Claude');
+        const out = await summarizeWithApi(tr.text, s.roomTitle, p);
+        const by = API_AIS[p].name;
+        await put(`/api/sessions/${s.id}/summary`, { text: out, by });
+        drawSummary(out, by);
+        e.target.disabled = false; e.target.textContent = '⚡ 바로 정리';
       } catch (er) { toast(er.message, { kind: 'error' }); e.target.disabled = false; e.target.textContent = '⚡ 바로 정리'; }
     } }) : null;
     summary.append(h('div', { class: 'row wrap' }, viaApi, viaClaude, edit));

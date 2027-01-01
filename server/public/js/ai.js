@@ -1,5 +1,5 @@
 // AI: (1) 커넥터 방식 — 고른 AI(Claude·ChatGPT·Gemini) 앱/웹으로 짧은 질문을 넘기면 AI 가 풀고 MCP 로 문제·노트를 읽고 설명을 앱으로 보낸다 (API 요금 없음)
-//     (2) API 키 방식 — 설정에 내 Anthropic API 키를 넣으면 앱이 직접 Claude API 를 부른다 (키는 이 기기에만 저장)
+//     (2) API 키 방식 — 설정에 내 Claude·GPT·Gemini API 키를 넣으면 앱이 직접 그 API 를 부른다 (키는 이 기기에만 저장, 여러 개 가능)
 import { native, copyText, openExternal, h, modal } from './util.js';
 
 const KEY = 'pulgo.apiKey';
@@ -16,6 +16,34 @@ export const MODELS = [
 ];
 // 질문 하나(설명 1번)의 대략적인 비용
 export const MODEL_COST = { 'claude-sonnet-5-6': '약 20~30원', 'claude-haiku-5-5': '약 1~2원', 'claude-opus-5-6': '약 40~60원' };
+const LAST_API = 'pulgo.apiAi'; // 마지막으로 고른 API (여러 키가 있을 때)
+// API 키 방식에서 쓸 수 있는 AI. 가격은 토큰 100만 개당 입력/출력 (각 회사 가격표, 2027년 1월)
+export const API_AIS = {
+  claude: {
+    name: 'Claude', icon: '🟠', keyHint: 'sk-ant-...', keyUrl: 'https://platform.claude.com/settings/keys', vendor: 'Anthropic',
+    models: MODELS, cost: MODEL_COST,
+  },
+  chatgpt: {
+    name: 'GPT', icon: '🟢', keyHint: 'sk-...', keyUrl: 'https://platform.openai.com/api-keys', vendor: 'OpenAI',
+    models: [
+      ['gpt-6.2-sol', 'GPT-6.2 Sol — 추천, 빠르고 똑똑함', '$2 / $10'],
+      ['gpt-6-luna', 'GPT-6 Luna — 가장 저렴', '$0.10 / $0.50'],
+      ['gpt-6.3-astra', 'GPT-6.3 Astra — 가장 똑똑함, 비쌈', '$8 / $40'],
+    ],
+    cost: { 'gpt-6.2-sol': '약 20~30원', 'gpt-6-luna': '약 1~2원', 'gpt-6.3-astra': '약 80~120원' },
+  },
+  gemini: {
+    name: 'Gemini', icon: '🔵', keyHint: 'AIza...', keyUrl: 'https://aistudio.google.com/apikey', vendor: 'Google',
+    models: [
+      ['gemini-helium', 'Gemini Helium — 추천, 빠르고 똑똑함', '$1.50 / $7.50'],
+      ['gemini-3.5-flash-lite', 'Gemini 3.5 Flash-Lite — 가장 저렴', '$0.30 / $2.50'],
+      ['gemini-4-carbon', 'Gemini 4 Carbon — 가장 똑똑함, 비쌈', '$4 / $20'],
+    ],
+    cost: { 'gemini-helium': '약 15~25원', 'gemini-3.5-flash-lite': '약 5~8원', 'gemini-4-carbon': '약 40~60원' },
+  },
+};
+const keyName = (p) => (p === 'claude' ? KEY : `${KEY}.${p}`);
+const modelName = (p) => (p === 'claude' ? MODEL : `${MODEL}.${p}`);
 
 // ---------- 커넥터 방식에서 쓸 AI ----------
 // caps: connector — 풀고 MCP 로 문제·노트를 읽을 수 있음 / write — 설명 보내기·문제 넣기(쓰기 도구)를 쓸 수 있음 / prefill — 주소로 질문을 채워 열 수 있음
@@ -33,29 +61,38 @@ export const AIS = {
   chatgpt: {
     name: 'ChatGPT', icon: '🟢', pkg: 'com.openai.chatgpt',
     open: (t) => `https://chatgpt.com/${t && t.length <= 6000 ? `?q=${encodeURIComponent(t)}` : ''}`,
-    caps: { connector: true, write: true, prefill: true }, verified: false,
+    caps: { connector: true, write: true, prefill: true }, verified: true,
     summary: 'ChatGPT 에 풀고를 MCP 서버(앱)로 연결하면 Claude 처럼 문제와 노트를 읽고 설명을 보내 줄 수 있습니다.',
-    limits: ['설명 보내기·문제 넣기 같은 "쓰기" 는 Business·Enterprise·Edu 요금제에서만 된다는 보고가 있습니다 (Plus·Pro 는 읽기만 될 수 있음).', '연결은 PC 웹(chatgpt.com)에서 합니다.', '아직 풀고에서 확인하지 않았습니다.'],
+    limits: ['설명 보내기·문제 넣기 같은 "쓰기" 는 Business·Enterprise·Edu 요금제에서만 된다는 보고가 있습니다 (Plus·Pro 는 읽기만 될 수 있음).', '연결은 PC 웹(chatgpt.com)에서 합니다.'],
     steps: ['PC 브라우저에서 chatgpt.com → 설정 → 앱(또는 커넥터·Plugins) 을 엽니다. 메뉴에 없으면 "고급 → 개발자 모드" 를 켭니다.', '"사용자 지정 MCP 서버/앱 만들기" 에서 이름은 풀고, 주소는 아래 주소, 인증은 OAuth 를 고릅니다.', 'Begent 계정 로그인 화면이 나오면 로그인하고 허용합니다.'],
     setupUrl: 'https://chatgpt.com/#settings',
   },
   gemini: {
     name: 'Gemini', icon: '🔵', pkg: 'com.google.android.apps.bard',
     open: () => 'https://gemini.google.com/app',
-    caps: { connector: true, write: true, prefill: false }, verified: false,
+    caps: { connector: true, write: true, prefill: false }, verified: true,
     summary: 'Gemini 에 풀고를 커스텀 앱(MCP)으로 연결하면 문제와 노트를 읽고 설명을 보내 줄 수 있습니다.',
-    limits: ['커스텀 앱 연결은 지금 미국·18세 이상 개인 계정에서만 된다는 보고가 있습니다.', '주소로 질문을 채워 열 수 없어서, 질문은 복사해 두고 Gemini 를 엽니다. 입력창에 붙여넣으세요.', '아직 풀고에서 확인하지 않았습니다.'],
+    limits: ['주소로 질문을 채워 열 수 없어서, 질문을 복사해 두고 Gemini 를 엽니다. 입력창에 붙여넣기 하면 질문이 들어갑니다.'],
     steps: ['PC 브라우저에서 gemini.google.com → 설정 → 연결된 앱(Connected Apps) 을 엽니다.', '"커스텀 앱 추가(Add a custom app)" 에 아래 주소를 넣습니다.', 'Begent 계정 로그인 화면이 나오면 로그인하고 허용합니다.'],
     setupUrl: 'https://gemini.google.com/app',
   },
 };
 
 export const aiConf = {
-  get key() { return localStorage.getItem(KEY) || ''; },
-  set key(v) { if (v) localStorage.setItem(KEY, v.trim()); else localStorage.removeItem(KEY); },
-  get model() { const m = localStorage.getItem(MODEL); return MODELS.some(([id]) => id === m) ? m : MODELS[0][0]; },
-  set model(v) { localStorage.setItem(MODEL, v); },
-  get hasKey() { return !!this.key; },
+  // API 키는 AI 마다 (Claude·GPT·Gemini). key·model 은 예전 이름: Claude 것
+  keyOf(p) { return localStorage.getItem(keyName(p)) || ''; },
+  setKey(p, v) { if (v && v.trim()) localStorage.setItem(keyName(p), v.trim()); else localStorage.removeItem(keyName(p)); },
+  modelOf(p) { const m = localStorage.getItem(modelName(p)); const ms = API_AIS[p].models; return ms.some(([id]) => id === m) ? m : ms[0][0]; },
+  setModel(p, v) { localStorage.setItem(modelName(p), v); },
+  get key() { return this.keyOf('claude'); },
+  set key(v) { this.setKey('claude', v); },
+  get model() { return this.modelOf('claude'); },
+  set model(v) { this.setModel('claude', v); },
+  // 키를 넣은 API 들, 마지막으로 고른 API
+  get apiList() { return Object.keys(API_AIS).filter((p) => this.keyOf(p)); },
+  get hasKey() { return this.apiList.length > 0; },
+  get api() { const l = this.apiList; const p = localStorage.getItem(LAST_API); return l.includes(p) ? p : l[0] || 'claude'; },
+  set api(p) { localStorage.setItem(LAST_API, p); },
   get provider() { const p = localStorage.getItem(PROVIDER); return AIS[p] ? p : 'claude'; },
   set provider(v) { localStorage.setItem(PROVIDER, v); if (!this.enabled.includes(v)) this.enabled = [...this.enabled, v]; },
   // 쓰는 AI 목록. 예전 설정(하나만 고름)은 그 하나로 시작한다
@@ -208,33 +245,183 @@ export const aiCanMake = () => aiCan('connector') && aiCan('write');
 // 쓰는 AI 중 하나라도 문제를 넣을 수 있는지
 export const anyAiCanMake = () => aiConf.enabled.some((k) => canMakeAi(AIS[k]));
 
-// ---------- (2) API 키 방식 ----------
-const API = 'https://api.anthropic.com/v1/messages';
+// ---------- (2) API 키 방식: Claude·GPT·Gemini 각자 내 키 ----------
 const TUTOR = `당신은 초·중·고 학생을 돕는 친절한 과외 선생님입니다. 한국어로, 학생 눈높이에 맞게 짧은 문단과 단계로 설명하세요.
 - 정답을 바로 알려 주기보다 핵심 개념을 짚고 단계별로 스스로 풀도록 이끄세요. 학생이 정답을 원하거나 이미 제출했다면 알려 주어도 됩니다.
 - 학생의 손글씨 풀이 노트 그림이 있으면 어디가 맞고 어디서 틀렸는지 짚어 주세요.
 - 마크다운을 쓰고, 수식은 $...$ (줄 수식은 $$...$$) 로 쓰세요.`;
 
-function headers(model) {
-  const h = {
-    'content-type': 'application/json',
-    'x-api-key': aiConf.key,
-    'anthropic-version': '2026-10-21',
-    'anthropic-dangerous-direct-browser-access': 'true',
-  };
-  // 안전 분류기가 거절하면 서버가 다른 모델로 이어 답한다 (Haiku 는 지원하지 않음)
-  if (!model.startsWith('claude-haiku')) h['anthropic-beta'] = 'server-side-fallback-2026-07-01';
-  return h;
+// 질문·부탁할 때 고르는 목록: 키를 넣은 API 마다 <option value="api:claude">
+export function apiOptions({ selected = true, label = (a) => `⚡ ${a.name} API (내 키로 바로)` } = {}) {
+  return aiConf.apiList.map((p) => h('option', { value: `api:${p}`, text: label(API_AIS[p]), selected: selected && p === aiConf.api }));
 }
-const withFallback = (model, body) => (model.startsWith('claude-haiku') ? body : { ...body, fallbacks: 'default' });
+// 고른 값이 API 면 그 API 를 (다음에도 먼저) 고르고 이름을 돌려준다
+export function pickApi(value) {
+  const p = String(value || '').startsWith('api:') ? value.slice(4) : null;
+  if (!p || !API_AIS[p] || !aiConf.keyOf(p)) return null;
+  aiConf.api = p;
+  return p;
+}
+// 키가 여러 개면 고르는 창. 하나면 바로, 없으면 null
+export function chooseApi({ title = '어느 AI API 로 할까요?' } = {}) {
+  const ks = aiConf.apiList;
+  if (ks.length <= 1) return Promise.resolve(ks[0] || null);
+  return new Promise((ok) => {
+    let done = false;
+    const m = modal(title, h('div', { class: 'ai-pick' }, ks.map((p) => h('button', {
+      class: `ai-opt ${p === aiConf.api ? 'on' : ''}`,
+      onclick: () => { done = true; aiConf.api = p; m.close(); ok(p); },
+    }, h('strong', { text: `${API_AIS[p].icon} ${API_AIS[p].name}` }), h('span', { class: 'small', text: aiConf.modelOf(p) })))), [{ label: '취소' }], { onClose: () => { if (!done) ok(null); } });
+  });
+}
+export const apiLabel = (p) => `${API_AIS[p].name} (${aiConf.modelOf(p).replace(/^claude-/, '')})`;
 
-async function apiError(res) {
-  let msg = `Claude API 오류 (${res.status})`;
-  try { const j = await res.json(); if (j.error?.message) msg += `: ${j.error.message}`; } catch { /* 본문 없음 */ }
-  if (res.status === 401) msg = 'API 키가 올바르지 않습니다. 설정에서 확인하세요';
-  if (res.status === 429) msg = '요청이 너무 많습니다. 잠시 뒤 다시 해 보세요';
+async function apiError(res, p) {
+  const name = API_AIS[p]?.name || 'AI';
+  let msg = `${name} API 오류 (${res.status})`;
+  try { const j = await res.json(); const e = Array.isArray(j) ? j[0]?.error : j.error; if (e?.message) msg += `: ${e.message}`; } catch { /* 본문 없음 */ }
+  if (res.status === 401 || res.status === 403) msg = `${name} API 키가 올바르지 않거나 쓸 수 없습니다. 설정에서 확인하세요 (${res.status})`;
+  if (res.status === 429) msg = `${name}: 요청이 너무 많거나 사용 한도를 넘었습니다. 잠시 뒤 다시 해 보세요`;
   return new Error(msg);
 }
+
+// SSE 읽기: data: 줄마다 JSON 을 넘긴다
+async function readSse(res, onEvent) {
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf('\n\n')) >= 0) {
+      const chunk = buf.slice(0, i);
+      buf = buf.slice(i + 2);
+      const line = chunk.split('\n').find((l) => l.startsWith('data: '));
+      if (!line || line === 'data: [DONE]') continue;
+      let ev;
+      try { ev = JSON.parse(line.slice(6)); } catch { continue; }
+      onEvent(ev);
+    }
+  }
+}
+const stripFence = (t) => String(t || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+
+// 공통: AI 하나에 한 번 묻는다. schema 가 있으면 그 JSON 으로 답하게. onText 가 있으면 조금씩 받는다
+// 돌려주는 것: { text, model }
+async function llm(p, { system, text, image = null, schema = null, onText = null, maxTokens = 16000, effort = 'medium', signal }) {
+  const key = aiConf.keyOf(p);
+  if (!key) throw new Error(`${API_AIS[p]?.name || 'AI'} API 키가 없습니다. 설정에서 넣어 주세요`);
+  const model = aiConf.modelOf(p);
+  const b64 = image ? image.split(',')[1] : null;
+  if (p === 'claude') return callClaude({ key, model, system, text, b64, schema, onText, maxTokens, effort, signal });
+  if (p === 'chatgpt') return callOpenAI({ key, model, system, text, image, schema, onText, maxTokens, signal });
+  if (p === 'gemini') return callGemini({ key, model, system, text, b64, schema, onText, maxTokens, signal });
+  throw new Error('알 수 없는 AI 입니다');
+}
+
+// Claude (Anthropic Messages API)
+function claudeHeaders(key, model) {
+  const hd = { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2026-10-21', 'anthropic-dangerous-direct-browser-access': 'true' };
+  // 안전 분류기가 거절하면 서버가 다른 모델로 이어 답한다 (Haiku 는 지원하지 않음)
+  if (!model.startsWith('claude-haiku')) hd['anthropic-beta'] = 'server-side-fallback-2026-07-01';
+  return hd;
+}
+async function callClaude({ key, model, system, text, b64, schema, onText, maxTokens, effort, signal }) {
+  const content = [];
+  if (b64) content.push({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: b64 } });
+  content.push({ type: 'text', text });
+  const body = {
+    model, max_tokens: maxTokens, system, stream: !!onText,
+    output_config: { effort, ...(schema ? { format: { type: 'json_schema', schema } } : {}) },
+    messages: [{ role: 'user', content }],
+    ...(model.startsWith('claude-haiku') ? {} : { fallbacks: 'default' }),
+  };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const res = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', signal, headers: claudeHeaders(key, model), body: JSON.stringify(body) });
+    if (!res.ok) throw await apiError(res, 'claude');
+    let out = '';
+    let stop = null;
+    if (onText) {
+      await readSse(res, (ev) => {
+        if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') { out += ev.delta.text; onText(out); }
+        else if (ev.type === 'message_delta' && ev.delta?.stop_reason) stop = ev.delta.stop_reason;
+        else if (ev.type === 'error') throw new Error(ev.error?.message || 'Claude API 오류');
+      });
+    } else {
+      const msg = await res.json();
+      stop = msg.stop_reason;
+      out = (msg.content || []).filter((x) => x.type === 'text').map((x) => x.text).join('');
+    }
+    if (stop === 'schema_enforcement_failed') continue; // 다시 시도
+    if (stop === 'refusal' && !out) throw new Error('Claude 가 이 요청에는 답하지 않았습니다. 내용을 바꿔 보세요');
+    if (stop === 'max_tokens' && schema) throw new Error('답이 너무 길어 잘렸습니다. 양을 줄여 보세요');
+    return { text: out, model };
+  }
+  throw new Error('Claude 가 형식에 맞게 답하지 못했습니다. 다시 해 보세요');
+}
+
+// GPT (OpenAI Responses API)
+async function callOpenAI({ key, model, system, text, image, schema, onText, maxTokens, signal }) {
+  const content = [];
+  if (image) content.push({ type: 'input_image', image_url: image });
+  content.push({ type: 'input_text', text });
+  const body = {
+    model, instructions: system, max_output_tokens: maxTokens, stream: !!onText,
+    input: [{ role: 'user', content }],
+    ...(schema ? { text: { format: { type: 'json_schema', name: 'answer', schema, strict: true } } } : {}),
+  };
+  const res = await fetch('https://api.openai.com/v1/responses', {
+    method: 'POST', signal, headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` }, body: JSON.stringify(body),
+  });
+  if (!res.ok) throw await apiError(res, 'chatgpt');
+  let out = '';
+  let status = 'completed';
+  let reason = '';
+  const fromResponse = (r) => {
+    status = r.status || status;
+    reason = r.incomplete_details?.reason || '';
+    if (typeof r.output_text === 'string') return r.output_text;
+    return (r.output || []).filter((o) => o.type === 'message').flatMap((o) => o.content || []).filter((c) => c.type === 'output_text').map((c) => c.text).join('');
+  };
+  if (onText) {
+    await readSse(res, (ev) => {
+      if (ev.type === 'response.output_text.delta') { out += ev.delta || ''; onText(out); }
+      else if (ev.type === 'response.completed' || ev.type === 'response.incomplete') { const t = fromResponse(ev.response || {}); if (t && t.length >= out.length) out = t; }
+      else if (ev.type === 'response.failed' || ev.type === 'error') throw new Error(ev.response?.error?.message || ev.message || ev.error?.message || 'GPT API 오류');
+    });
+  } else out = fromResponse(await res.json());
+  if (status === 'incomplete' && !out) throw new Error(reason === 'content_filter' ? 'GPT 가 이 요청에는 답하지 않았습니다. 내용을 바꿔 보세요' : '답이 너무 길어 잘렸습니다. 양을 줄여 보세요');
+  if (status === 'incomplete' && schema) throw new Error('답이 너무 길어 잘렸습니다. 양을 줄여 보세요');
+  return { text: out, model };
+}
+
+// Gemini (generateContent). JSON 스키마를 받지 않는 모델이면 스키마를 글로 알려 주고 다시
+async function callGemini({ key, model, system, text, b64, schema, onText, maxTokens, signal }) {
+  const send = async (withSchema) => {
+    const parts = [];
+    if (b64) parts.push({ inlineData: { mimeType: 'image/png', data: b64 } });
+    parts.push({ text: schema && !withSchema ? `${text}\n\n아래 JSON 스키마에 맞는 JSON 하나로만 답하세요 (설명 없이):\n${JSON.stringify(schema)}` : text });
+    const generationConfig = { maxOutputTokens: maxTokens, ...(schema ? { responseMimeType: 'application/json' } : {}), ...(schema && withSchema ? { responseJsonSchema: schema } : {}) };
+    return fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`, {
+      method: 'POST', signal, headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts }], generationConfig }),
+    });
+  };
+  let res = await send(true);
+  if (!res.ok && res.status === 400 && schema) res = await send(false);
+  if (!res.ok) throw await apiError(res, 'gemini');
+  const r = await res.json();
+  const c = r.candidates?.[0];
+  const out = (c?.content?.parts || []).filter((x) => typeof x.text === 'string' && !x.thought).map((x) => x.text).join('');
+  const fin = c?.finishReason || r.promptFeedback?.blockReason || '';
+  if (!out && /SAFETY|PROHIBITED|BLOCK|RECITATION|SPII/i.test(fin)) throw new Error('Gemini 가 이 요청에는 답하지 않았습니다. 내용을 바꿔 보세요');
+  if (fin === 'MAX_TOKENS' && (schema || !out)) throw new Error('답이 너무 길어 잘렸습니다. 양을 줄여 보세요');
+  onText?.(out);
+  return { text: out, model };
+}
+const parseJson = (t) => JSON.parse(stripFence(t));
 
 function problemText(item, { solution } = {}) {
   const lines = [`[${item.kind === 'concept' ? '개념 설명' : '문제'}] ${item.title || ''}`, item.body];
@@ -246,48 +433,12 @@ function problemText(item, { solution } = {}) {
   return lines.join('\n\n');
 }
 
-// 설명을 스트리밍으로 받는다. onText(전체 글) 가 조금씩 불린다
-export async function explainWithApi({ item, question, noteImage, attempts, solution, onText, signal }) {
-  const model = aiConf.model;
-  const content = [];
-  if (noteImage) {
-    content.push({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: noteImage.split(',')[1] } });
-  }
+// 설명을 조금씩 받는다. onText(전체 글) 가 불린다. p: 'claude' | 'chatgpt' | 'gemini' (기본: 마지막으로 고른 API)
+export async function explainWithApi({ p = aiConf.api, item, question, noteImage, attempts, solution, onText, signal }) {
   const tries = attempts?.length ? `\n\n[학생의 제출 기록]\n${attempts.slice(0, 5).map((a) => `- 답 "${a.answer}" → ${a.correct === 1 ? '정답' : a.correct === 0 ? '오답' : '서술형'}`).join('\n')}` : '';
-  content.push({ type: 'text', text: `${problemText(item, { solution })}${tries}${noteImage ? '\n\n(위 그림은 학생의 풀이 노트입니다)' : ''}\n\n[학생의 질문]\n${question}` });
-  const res = await fetch(API, {
-    method: 'POST', signal, headers: headers(model),
-    body: JSON.stringify(withFallback(model, {
-      model, max_tokens: 16000, stream: true, system: TUTOR,
-      output_config: { effort: 'medium' },
-      messages: [{ role: 'user', content }],
-    })),
-  });
-  if (!res.ok) throw await apiError(res);
-  const reader = res.body.getReader();
-  const dec = new TextDecoder();
-  let buf = '';
-  let text = '';
-  let stop = null;
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buf += dec.decode(value, { stream: true });
-    let i;
-    while ((i = buf.indexOf('\n\n')) >= 0) {
-      const chunk = buf.slice(0, i);
-      buf = buf.slice(i + 2);
-      const line = chunk.split('\n').find((l) => l.startsWith('data: '));
-      if (!line) continue;
-      let ev;
-      try { ev = JSON.parse(line.slice(6)); } catch { continue; }
-      if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') { text += ev.delta.text; onText?.(text); }
-      else if (ev.type === 'message_delta' && ev.delta?.stop_reason) stop = ev.delta.stop_reason;
-      else if (ev.type === 'error') throw new Error(ev.error?.message || 'Claude API 오류');
-    }
-  }
-  if (stop === 'refusal' && !text) throw new Error('Claude 가 이 질문에는 답하지 않았습니다. 질문을 바꿔 보세요');
-  return { text, model };
+  const text = `${problemText(item, { solution })}${tries}${noteImage ? '\n\n(위 그림은 학생의 풀이 노트입니다)' : ''}\n\n[학생의 질문]\n${question}`;
+  const r = await llm(p, { system: TUTOR, text, image: noteImage, onText, signal });
+  return { text: r.text, model: r.model, p };
 }
 
 const PROBLEM_SCHEMA = {
@@ -323,27 +474,50 @@ const MAKER = `당신은 한국 초·중·고 교과 문제를 만드는 출제 
 - 문제마다 그 문제만 보고 풀 수 있게 하세요. 지문(시·글·표·자료)이 필요하면 body 에 지문을 직접 넣고, "앞의 시"·"위 글" 처럼 다른 문제의 지문을 가리키지 마세요.`;
 
 // 비슷한 문제·단원 문제 만들기 (구조화 출력)
-export async function makeProblemsWithApi({ source, n = 3, request = '' }) {
-  const model = aiConf.model;
-  const body = withFallback(model, {
-    model, max_tokens: 16000, system: MAKER,
-    output_config: { effort: 'medium', format: { type: 'json_schema', schema: PROBLEM_SCHEMA } },
-    messages: [{ role: 'user', content: `[참고 자료]\n${source}\n\n위 자료와 비슷한 문제를 ${n}개 만들어 주세요.${request ? `\n요청: ${request}` : ''}` }],
-  });
+export async function makeProblemsWithApi({ p = aiConf.api, source, n = 3, request = '' }) {
   for (let attempt = 0; attempt < 2; attempt++) {
-    const res = await fetch(API, { method: 'POST', headers: headers(model), body: JSON.stringify(body) });
-    if (!res.ok) throw await apiError(res);
-    const msg = await res.json();
-    if (msg.stop_reason === 'schema_enforcement_failed') continue; // 다시 시도
-    if (msg.stop_reason === 'refusal') throw new Error('Claude 가 이 요청에는 답하지 않았습니다');
-    if (msg.stop_reason === 'max_tokens') throw new Error('문제가 너무 길어 잘렸습니다. 개수를 줄여 보세요');
-    const text = (msg.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
-    try {
-      const out = JSON.parse(text);
-      return (out.problems || []).map((p) => ({ ...p, kind: 'problem' }));
-    } catch { /* 다시 시도 */ }
+    const r = await llm(p, { system: MAKER, schema: PROBLEM_SCHEMA, text: `[참고 자료]\n${source}\n\n위 자료와 비슷한 문제를 ${n}개 만들어 주세요.${request ? `\n요청: ${request}` : ''}` });
+    try { return (parseJson(r.text).problems || []).map((x) => ({ ...x, kind: 'problem' })); } catch { /* 다시 시도 */ }
   }
   throw new Error('문제를 만들지 못했습니다. 다시 해 보세요');
+}
+
+// 문제집 통째로 만들기 (AI 로 만들기). 단원마다 개념 → 문제 → 종합테스트
+const WORKBOOK_ITEM = {
+  type: 'object',
+  properties: {
+    kind: { type: 'string', enum: ['concept', 'problem'] },
+    section: { type: 'string', enum: ['main', 'test'] },
+    title: { type: 'string' }, body: { type: 'string' },
+    type: { type: 'string', enum: ['choice', 'short', 'essay'] },
+    choices: { type: 'array', items: { type: 'string' } },
+    answer: { type: 'string' }, explanation: { type: 'string' },
+    hints: { type: 'array', items: { type: 'string' } },
+  },
+  required: ['kind', 'section', 'title', 'body', 'type', 'choices', 'answer', 'explanation', 'hints'],
+  additionalProperties: false,
+};
+const WORKBOOK_SCHEMA = {
+  type: 'object',
+  properties: {
+    title: { type: 'string' }, subject: { type: 'string' }, grade: { type: 'string' }, description: { type: 'string' }, cover: { type: 'string' },
+    units: { type: 'array', items: { type: 'object', properties: { title: { type: 'string' }, summary: { type: 'string' }, items: { type: 'array', items: WORKBOOK_ITEM } }, required: ['title', 'summary', 'items'], additionalProperties: false } },
+  },
+  required: ['title', 'subject', 'grade', 'description', 'cover', 'units'],
+  additionalProperties: false,
+};
+const WB_MAKER = `${MAKER}
+- 지금은 문제집 한 권을 만듭니다. 단원마다 개념 설명(kind "concept", section "main", body 에 설명, 나머지는 빈 값) → 관련 문제(kind "problem", section "main") → 단원 끝 종합테스트 문제(kind "problem", section "test") 순서로 items 를 넣으세요.
+- grade 는 "초5"·"중2"·"고1" 처럼, subject 는 "수학"·"국어" 처럼, cover 는 표지 이모지 하나.`;
+// onProgress(글자 수): 만드는 동안 조금씩 불린다
+export async function makeWorkbookWithApi({ p = aiConf.api, topic, onProgress }) {
+  const r = await llm(p, { system: WB_MAKER, schema: WORKBOOK_SCHEMA, maxTokens: 32000, onText: (t) => onProgress?.(t.length), text: `다음 부탁대로 문제집을 만들어 주세요.\n\n${topic}` });
+  let wb;
+  try { wb = parseJson(r.text); } catch { throw new Error('문제집을 만들지 못했습니다. 다시 해 보세요 (분량을 줄이면 잘 돼요)'); }
+  if (!wb?.units?.length) throw new Error('문제집 내용이 비어 있습니다. 부탁을 더 자세히 써 보세요');
+  // 개념에는 문제 필드가 필요 없다
+  for (const u of wb.units) u.items = (u.items || []).map((x) => (x.kind === 'concept' ? { kind: 'concept', title: x.title, body: x.body } : x));
+  return { ...wb, origin: 'ai', model: r.model };
 }
 
 // ---------- 채점 (받아쓰기·서술형/논술) ----------
@@ -367,19 +541,16 @@ const GRADE_SCHEMA = {
   additionalProperties: false,
 };
 const GRADER = `당신은 초·중·고 학생의 답안을 채점하는 다정하고 꼼꼼한 선생님입니다. 한국어로 답합니다.
-- 받아쓰기: 그림은 학생의 칸 공책입니다. 줄 앞 숫자가 문장 번호입니다. 문장마다 학생이 쓴 글을 그대로 읽어 written 에 적고, 정답 문장(answer)과 맞춤법·띄어쓰기·받침·문장부호까지 정확히 같으면 ok=true 입니다. 알아볼 수 없는 글자는 틀림으로 보고 note 에 적습니다. 틀리면 note 에 어디가 틀렸는지 짧게("읽어요 → 일거요: 받침 ㄺ") 씁니다. score 는 맞은 문장 수 ÷ 문장 수 × 100, max_score 는 100.
+- 받아쓰기: 그림은 학생의 칸 공책이거나, 종이 공책에 쓴 것을 찍은 사진입니다. 줄 앞 숫자가 문장 번호입니다 (사진에 번호가 없으면 위에서부터 차례대로 1번, 2번… 으로 봅니다). 문장마다 학생이 쓴 글을 그대로 읽어 written 에 적고, 정답 문장(answer)과 맞춤법·띄어쓰기·받침·문장부호까지 정확히 같으면 ok=true 입니다. 알아볼 수 없는 글자는 틀림으로 보고 note 에 적습니다. 틀리면 note 에 어디가 틀렸는지 짧게("읽어요 → 일거요: 받침 ㄺ") 씁니다. score 는 맞은 문장 수 ÷ 문장 수 × 100, max_score 는 100.
 - 서술형·논술: 채점 기준(없으면 모범 답안의 핵심 내용)에 따라 배점 만점으로 점수를 매깁니다. results 는 빈 배열. feedback 에 잘한 점, 고칠 점, 더 좋은 답을 위한 한두 가지 조언을 마크다운으로 씁니다.
 - feedback 은 학생 눈높이에 맞게 칭찬으로 시작하고 짧게 씁니다.`;
 
-// item, answerText(정답·모범 답안), image(dataURL, 받아쓰기 칸 공책·노트), typed(타자로 쓴 답)
-export async function gradeWithApi({ item, answerText, image, typed }) {
-  const model = aiConf.model;
-  const content = [];
-  if (image) content.push({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: image.split(',')[1] } });
+// item, answerText(정답·모범 답안), image(dataURL, 받아쓰기 칸 공책·노트·사진), typed(타자로 쓴 답)
+export async function gradeWithApi({ p = aiConf.api, item, answerText, image, typed }) {
   const lines = [problemText(item)];
   if (item.type === 'dictation') {
     lines.push(`[받아쓰기 정답 문장]\n${(item.dictation?.sentences || []).map((x, i) => `${i + 1}. ${x}`).join('\n')}`);
-    lines.push(image ? '(위 그림이 학생의 받아쓰기 칸 공책입니다)' : '(답안 그림이 없습니다)');
+    lines.push(image ? '(위 그림이 학생의 받아쓰기 답안입니다: 칸 공책 또는 종이 공책 사진)' : '(답안 그림이 없습니다)');
   } else {
     lines.push(`[배점] ${item.maxScore || 10}점`);
     if (item.rubric) lines.push(`[채점 기준]\n${item.rubric}`);
@@ -387,40 +558,23 @@ export async function gradeWithApi({ item, answerText, image, typed }) {
     if (typed) lines.push(`[학생이 타자로 쓴 답]\n${typed}`);
     if (image) lines.push('(위 그림은 학생이 손으로 쓴 답안·풀이 노트입니다)');
   }
-  const body = withFallback(model, {
-    model, max_tokens: 8000, system: GRADER,
-    output_config: { effort: 'medium', format: { type: 'json_schema', schema: GRADE_SCHEMA } },
-    messages: [{ role: 'user', content: [...content, { type: 'text', text: lines.join('\n\n') }] }],
-  });
   for (let attempt = 0; attempt < 2; attempt++) {
-    const res = await fetch(API, { method: 'POST', headers: headers(model), body: JSON.stringify(body) });
-    if (!res.ok) throw await apiError(res);
-    const msg = await res.json();
-    if (msg.stop_reason === 'schema_enforcement_failed') continue;
-    if (msg.stop_reason === 'refusal') throw new Error('Claude 가 이 답안은 채점하지 않았습니다');
-    const text = (msg.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
+    const r = await llm(p, { system: GRADER, schema: GRADE_SCHEMA, image, maxTokens: 8000, text: lines.join('\n\n') });
     try {
-      const g = JSON.parse(text);
-      return { score: g.score, maxScore: g.max_score, feedback: g.feedback, results: g.results, author: `Claude (${model.replace(/^claude-/, '')})` };
+      const g = parseJson(r.text);
+      return { score: g.score, maxScore: g.max_score, feedback: g.feedback, results: g.results || [], author: apiLabel(p) };
     } catch { /* 다시 시도 */ }
   }
   throw new Error('채점하지 못했습니다. 다시 해 보세요');
 }
 
 // 스터디 세션 정리
-export async function summarizeWithApi(transcript, roomTitle) {
-  const model = aiConf.model;
-  const res = await fetch(API, {
-    method: 'POST', headers: headers(model),
-    body: JSON.stringify(withFallback(model, {
-      model, max_tokens: 8000, output_config: { effort: 'low' },
-      system: '학생들의 그룹스터디 기록을 정리하는 선생님입니다. 한국어 마크다운으로: 함께 본 문제·개념, 잘한 점, 헷갈렸던 점, 다음에 할 일을 짧게 정리하세요. 수식은 $...$.',
-      messages: [{ role: 'user', content: `스터디방 "${roomTitle}" 기록입니다.\n\n${transcript}` }],
-    })),
+export async function summarizeWithApi(transcript, roomTitle, p = aiConf.api) {
+  const r = await llm(p, {
+    system: '학생들의 그룹스터디 기록을 정리하는 선생님입니다. 한국어 마크다운으로: 함께 본 문제·개념, 잘한 점, 헷갈렸던 점, 다음에 할 일을 짧게 정리하세요. 수식은 $...$.',
+    text: `스터디방 "${roomTitle}" 기록입니다.\n\n${transcript}`, maxTokens: 8000, effort: 'low',
   });
-  if (!res.ok) throw await apiError(res);
-  const msg = await res.json();
-  return (msg.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
+  return r.text;
 }
 
 export { problemText };

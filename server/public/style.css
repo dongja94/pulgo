@@ -422,6 +422,9 @@ body, .md { word-break: keep-all; }
 .dict-num:active { transform: scale(.94); }
 .dict-num.on { background: #f59e0b; color: #fff; border-color: #d97706; box-shadow: 0 0 0 3px #fde68a; }
 .dict-opts { gap: 14px; font-size: .9rem; color: var(--muted); }
+.dict-photo { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line, #e5e7eb); }
+.photo-box { text-align: center; }
+.photo-preview { max-width: 100%; max-height: 62vh; border: 1px solid var(--line, #e5e7eb); border-radius: 8px; background: #fff; }
 /* 서술형·논술 */
 .essay-info { margin: 8px 0; padding: 10px 12px; background: #f8fafc; border-radius: 10px; }
 .essay-info details { margin-top: 6px; }
@@ -449,3 +452,13 @@ body, .md { word-break: keep-all; }
 .orig-ref .item-body { font-size: 1rem; }
 .orig-ref .orig-choices { margin: 4px 0 8px; padding-left: 1.6em; }
 .orig-ref .btn.small { margin-top: 4px; }
+/* 감독관·관리학생 */
+.badge.sup { background: #ede9fe; color: #5b21b6; margin-left: 6px; }
+.sup-box { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line, #e5e7eb); }
+.sup-add { gap: 8px; align-items: center; }
+.sup-add input { flex: 1 1 160px; min-width: 0; }
+.students-row { gap: 8px; align-items: center; margin: 0 0 12px; }
+.attempt-img { display: block; max-width: 100%; margin: 10px 0; border: 1px solid var(--line, #e5e7eb); border-radius: 8px; background: #fff; }
+/* AI API 키 (Claude·GPT·Gemini) */
+.api-block { border: 1px solid var(--line, #e5e7eb); border-radius: 10px; padding: 8px 12px; margin: 8px 0; }
+.api-block > summary { cursor: pointer; padding: 4px 0; }

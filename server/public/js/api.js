@@ -51,7 +51,7 @@ export const bus = {
   emit(ev, d) { for (const fn of this.map.get(ev) || []) { try { fn(d); } catch (e) { console.error(ev, e); } } },
 };
 
-const EVENTS = ['hello', 'position', 'explanation', 'graded', 'question', 'items-added', 'workbook-added', 'workbook-shared', 'room-request', 'room-approved', 'room-removed', 'message', 'chat', 'presence', 'friend-added',
+const EVENTS = ['hello', 'position', 'explanation', 'graded', 'question', 'items-added', 'workbook-added', 'workbook-shared', 'room-request', 'room-approved', 'room-removed', 'message', 'chat', 'presence', 'friend-added', 'student-added',
   'call-ring', 'call-cancel', 'call-ended', 'call-peer-joined', 'call-peer-left', 'call-peer-state', 'call-declined', 'rtc', 'room-event', 'pointer'];
 
 let es = null;

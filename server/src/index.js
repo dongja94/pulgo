@@ -3,7 +3,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { HttpError, json, readJson, clean, origin, clientIp } from './http.js';
-import { getAuth, checkLogin, authRoutes, connectorOut, SSO_ON, LOCAL_FORM } from './auth.js';
+import { getAuth, checkLogin, authRoutes, connectorsOut, SSO_ON, LOCAL_FORM } from './auth.js';
 import { ssoHandle, ssoRoutes } from './sso.js';
 import { live } from './live.js';
 import { workbookRoutes, serveAsset } from './workbooks.js';
@@ -43,7 +43,7 @@ const oauth = oauthRoutes({ json, fail: (s, m) => { throw new HttpError(s, m); }
 const mcp = mcpRoutes({ oauth });
 
 // Claude 연결(OAuth) 관리
-r.get('/api/ai/grants', (c) => ({ grants: oauth.listGrants(c.auth), connected: oauth.connectedAis(c.auth.user.id, connectorOut(c.auth.user.id)?.id) }));
+r.get('/api/ai/grants', (c) => ({ grants: oauth.listGrants(c.auth), connected: oauth.connectedAis(c.auth.user.id, connectorsOut(c.auth.user.id).map((x) => x.id)) }));
 r.del('/api/ai/grants/:id', (c) => { oauth.dropGrant(c.auth, c.p.id); return { ok: true }; });
 
 // 실시간 스트림
@@ -59,7 +59,7 @@ function setSecurityHeaders(res) {
   res.setHeader('referrer-policy', 'same-origin');
   res.setHeader('content-security-policy',
     "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; " +
-    "script-src 'self'; connect-src 'self' https://api.anthropic.com; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    "script-src 'self'; connect-src 'self' https://api.anthropic.com https://api.openai.com https://generativelanguage.googleapis.com; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
   res.setHeader('permissions-policy', 'camera=(self), microphone=(self), display-capture=(self), clipboard-write=(self)');
 }
 

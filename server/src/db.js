@@ -276,6 +276,29 @@ if (!hasCol('rooms', 'join_mode')) {
 }
 // AI 커넥터 계정: 이 사람의 AI 요청을 다른 계정(예: 부모님)의 커넥터가 대신 처리해도 된다 (그 계정의 id)
 if (!hasCol('users', 'connector_id')) db.exec('ALTER TABLE users ADD COLUMN connector_id INTEGER');
+// AI 커넥터 계정 여러 개 (예: 학원 계정, 부모님 계정): 이 중 어느 계정의 커넥터든 이 사람 대신 처리할 수 있다
+db.exec(`CREATE TABLE IF NOT EXISTS user_connectors (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    connector_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, connector_id)
+  );
+  CREATE INDEX IF NOT EXISTS user_connectors_by ON user_connectors(connector_id);`);
+// 예전 한 개짜리(users.connector_id)를 옮긴다
+db.exec(`INSERT OR IGNORE INTO user_connectors (user_id, connector_id, created_at)
+    SELECT id, connector_id, ${Date.now()} FROM users WHERE connector_id IS NOT NULL AND connector_id != id;
+  UPDATE users SET connector_id = NULL WHERE connector_id IS NOT NULL;`);
+// 감독관(선생님·부모님): 학생이 등록하면 그 학생의 풀이 기록을 본다. grade·subject 가 비면 전체, 있으면 그 학년·과목 문제집만
+db.exec(`CREATE TABLE IF NOT EXISTS supervisors (
+    id INTEGER PRIMARY KEY,
+    student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    supervisor_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    grade TEXT NOT NULL DEFAULT '',
+    subject TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    UNIQUE (student_id, supervisor_id, grade, subject)
+  );
+  CREATE INDEX IF NOT EXISTS supervisors_by ON supervisors(supervisor_id);`);
 if (!hasCol('room_members', 'status')) db.exec("ALTER TABLE room_members ADD COLUMN status TEXT NOT NULL DEFAULT 'active'"); // active | pending
 
 // AI 채점 (받아쓰기·서술형/논술): 점수·피드백·문장별 결과. 채점 요청 시각, 제출한 답안 그림(받아쓰기 칸·노트)

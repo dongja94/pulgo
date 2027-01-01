@@ -4,6 +4,7 @@ import { db, now, tx } from './db.js';
 import { fail, clean, int } from './http.js';
 import { userByName, userOut } from './auth.js';
 import { live } from './live.js';
+import { studentsOf, supervisorsOf } from './workbooks.js';
 
 const TURN_SECRET = process.env.TURN_SECRET || '';
 const TURN_HOST = process.env.TURN_HOST || '';
@@ -128,7 +129,16 @@ live.hooks.presence = (userId, online) => {
 
 export function socialRoutes(r) {
   // ----- 친구 -----
-  r.get('/api/friends', (c) => ({ friends: q.friends.all(c.auth.user.id).map((u) => ({ ...userOut(u), online: live.online(u.id) })) }));
+  // 친구 + 관리학생(내가 감독관) + 감독관(나를 관리). 관리 관계는 친구를 지워도 계속 보인다
+  r.get('/api/friends', (c) => {
+    const me = c.auth.user.id;
+    const m = new Map();
+    const put = (u, extra) => { const cur = m.get(u.id) || { ...userOut(u), online: live.online(u.id) }; m.set(u.id, { ...cur, ...extra }); };
+    for (const u of q.friends.all(me)) put(u, { friend: true });
+    for (const st of studentsOf(me)) put(st, { student: true, scopes: st.scopes });
+    for (const sp of supervisorsOf(me)) { const cur = m.get(sp.user.id); put(sp.user, { supervisor: true, supScopes: [...(cur?.supScopes || []), sp.scope] }); }
+    return { friends: [...m.values()].sort((a, b) => (b.student || 0) - (a.student || 0) || (b.supervisor || 0) - (a.supervisor || 0) || a.name.localeCompare(b.name, 'ko')) };
+  });
   r.post('/api/friends', async (c) => {
     const b = await c.body();
     const u = userByName(b.username);

@@ -93,11 +93,20 @@ function answerWithSolution(qn, onDone) {
 }
 
 // ---------- 풀이 기록 ----------
-export async function viewRecords(el) {
-  const r = await get('/api/attempts');
-  el.append(h('div', { class: 'page-head' }, h('h1', { text: '📝 풀이 기록' }),
-    h('p', { class: 'muted', text: '제출한 문제와 그때 쓴 풀이 노트가 남아 있어요. ▶ 를 누르면 풀이 과정을 다시 볼 수 있어요.' })));
-  if (!r.attempts.length) { el.append(h('div', { class: 'empty', text: '아직 제출한 문제가 없습니다.' })); return; }
+// userId: 감독관이 보는 관리학생의 기록 (학생이 정한 학년·과목 범위 안만)
+export async function viewRecords(el, { userId } = {}) {
+  const other = !!userId;
+  const r = await get(other ? `/api/students/${userId}/attempts` : '/api/attempts');
+  el.append(h('div', { class: 'page-head' }, h('h1', { text: other ? `📝 ${r.student?.name || '관리학생'} 님의 풀이 기록` : '📝 풀이 기록' }),
+    other ? h('p', { class: 'muted' }, '관리학생 · 볼 수 있는 범위: ', ...(r.student?.scopes || []).map((x) => h('span', { class: 'badge', text: x })))
+      : h('p', { class: 'muted', text: '제출한 문제와 그때 쓴 풀이 노트가 남아 있어요. ▶ 를 누르면 풀이 과정을 다시 볼 수 있어요.' })));
+  // 내 기록 화면: 관리학생이 있으면 그 학생들의 기록으로 가는 버튼
+  if (!other) {
+    const st = (await get('/api/students').catch(() => ({ students: [] }))).students;
+    if (st.length) el.append(h('div', { class: 'row wrap students-row' }, h('strong', { text: '👀 관리학생 기록:' }),
+      st.map((x) => h('a', { class: 'btn small', href: `#/records/${x.id}`, title: x.scopes.join(', '), text: `${x.name} (${x.scopes.join(', ')})` }))));
+  } else el.append(h('p', {}, h('a', { class: 'btn small', href: '#/records', text: '← 내 기록' })));
+  if (!r.attempts.length) { el.append(h('div', { class: 'empty', text: other ? '볼 수 있는 범위 안에 제출한 문제가 아직 없습니다.' : '아직 제출한 문제가 없습니다.' })); return; }
   const total = r.attempts.filter((a) => a.correct !== null);
   const ok = total.filter((a) => a.correct === 1).length;
   el.append(h('div', { class: 'stats-row' },
@@ -113,14 +122,14 @@ export async function viewRecords(el) {
       h('span', { class: 'big-icon', text: a.correct === 1 ? '⭕' : a.correct === 0 ? '❌' : '✍️' }),
       h('div', { class: 'grow' },
         h('div', {}, h('strong', { text: a.item_title }), a.room_id ? h('span', { class: 'badge', text: '👥 스터디' }) : null),
-        h('div', { class: 'muted small', text: `${a.workbook_title} › ${a.unit_title}${a.answer ? ` · 답 "${a.answer.slice(0, 40)}"` : ''}${a.graded_at ? ` · 🤖 ${a.score} / ${a.max_score}점` : a.grade_requested_at ? ' · 채점 기다리는 중' : ''} · ${fmtTime(a.created_at)}${a.duration_ms ? ` · ${fmtDur(a.duration_ms)}` : ''}` })),
-      a.has_strokes ? h('button', { class: 'btn small', text: '▶ 풀이 보기', onclick: () => showAttempt(a.id) }) : null,
-      h('button', { class: 'btn small', text: '다시 풀기', onclick: () => go(`#/s/${a.workbook_id}/${a.item_id}`) })));
+        h('div', { class: 'muted small', text: `${other && a.workbook_grade ? `[${[a.workbook_grade, a.workbook_subject].filter(Boolean).join(' ')}] ` : ''}${a.workbook_title} › ${a.unit_title}${a.answer ? ` · 답 "${a.answer.slice(0, 40)}"` : ''}${a.graded_at ? ` · 🤖 ${a.score} / ${a.max_score}점` : a.grade_requested_at ? ' · 채점 기다리는 중' : ''} · ${fmtTime(a.created_at)}${a.duration_ms ? ` · ${fmtDur(a.duration_ms)}` : ''}` })),
+      a.has_strokes || (other && (a.has_image || a.graded_at)) ? h('button', { class: 'btn small', text: '▶ 풀이 보기', onclick: () => showAttempt(a.id, { other }) }) : null,
+      other ? null : h('button', { class: 'btn small', text: '다시 풀기', onclick: () => go(`#/s/${a.workbook_id}/${a.item_id}`) })));
   }
   el.append(list);
 }
 
-async function showAttempt(id) {
+async function showAttempt(id, { other = false } = {}) {
   const r = await get(`/api/attempts/${id}`);
   const a = r.attempt;
   const { box, ink } = replayBox(a.strokes);
@@ -128,10 +137,11 @@ async function showAttempt(id) {
     itemSnapshotEl(r.item),
     r.grade ? gradeCard(r.grade, { item: r.item })
       : h('p', {}, h('strong', { text: '내 답: ' }), a.answer, h('span', { class: 'muted', text: ` (정답: ${String(r.item.answer || '').split('|')[0]})` })),
+    other && a.has_image ? h('img', { class: 'attempt-img', src: `/api/attempts/${a.id}/image.png?token=${encodeURIComponent(session.token)}`, alt: '제출한 답안' }) : null,
     box), [
-    { label: '📤 이 풀이 공유', onClick: () => { shareSolutionDialog({ itemId: a.item_id, title: a.item_title, strokes: a.strokes }); } },
+    other ? null : { label: '📤 이 풀이 공유', onClick: () => { shareSolutionDialog({ itemId: a.item_id, title: a.item_title, strokes: a.strokes }); } },
     { label: '닫기', kind: 'primary' },
-  ], { wide: true, onClose: () => ink.destroy() });
+  ].filter(Boolean), { wide: true, onClose: () => ink.destroy() });
 }
 
 // ---------- 오답노트 ----------
@@ -292,9 +302,13 @@ export async function viewChats(el, { chatId } = {}) {
         h('button', { class: 'btn small', text: '+ 친구', onclick: addFriend })),
       h('div', { class: 'friend-list' }, fr.length ? fr.map((f) => h('div', { class: 'friend' },
         h('span', { class: `dot ${f.online ? 'on' : ''}` }),
-        h('span', { class: 'grow', text: `${f.role === 'teacher' ? '👩‍🏫 ' : ''}${f.name}` }), h('span', { class: 'muted small', text: f.username }),
+        h('span', { class: 'grow' }, `${f.role === 'teacher' ? '👩‍🏫 ' : ''}${f.name}`,
+          f.student ? h('span', { class: 'badge sup', title: `볼 수 있는 기록: ${f.scopes.join(', ')}`, text: '관리학생' }) : null,
+          f.supervisor ? h('span', { class: 'badge sup', title: `내 기록을 보는 범위: ${f.supScopes.join(', ')}`, text: '감독관' }) : null),
+        h('span', { class: 'muted small', text: f.username }),
+        f.student ? h('button', { class: 'icon-btn', title: '풀이 기록 보기', text: '📝', onclick: () => go(`#/records/${f.id}`) }) : null,
         h('button', { class: 'icon-btn', title: '대화', text: '💬', onclick: async () => { const r = await post('/api/chats', { usernames: [f.username] }); go(`#/chats/${r.chat.id}`); } }),
-        h('button', { class: 'icon-btn', title: '친구 삭제', text: '✕', onclick: async () => { if (await confirmBox('친구 삭제', `${f.name} 님을 친구에서 뺄까요?`)) { await del(`/api/friends/${f.id}`); renderSide(); } } })))
+        f.friend && !f.student && !f.supervisor ? h('button', { class: 'icon-btn', title: '친구 삭제', text: '✕', onclick: async () => { if (await confirmBox('친구 삭제', `${f.name} 님을 친구에서 뺄까요?`)) { await del(`/api/friends/${f.id}`); renderSide(); } } }) : null))
         : h('p', { class: 'muted small', text: '아이디로 친구를 추가하세요.' })),
       h('div', { class: 'side-head' }, h('h2', { text: '대화' }), h('button', { class: 'btn small', text: '+ 단체방', onclick: () => newGroup(fr) })),
       h('div', { class: 'chat-list' }, ch.chats.map((c) => h('a', { class: `chat-item ${c.id === Number(chatId) ? 'on' : ''}`, href: `#/chats/${c.id}` },

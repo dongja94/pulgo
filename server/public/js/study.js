@@ -3,7 +3,7 @@ import { get, put, post, del, bus, session } from './api.js';
 import { h, clear, toast, modal, confirmBox, fmtTime, debounce, deviceName } from './util.js';
 import { md, mdEl, mdInline } from './md.js';
 import { InkCanvas, inkToolbar } from './ink.js';
-import { aiConf, AIS, aiName, aiCan, aiOptions, pickAi, sendToClaude, connectorPrompt, explainWithApi, makeProblemsWithApi, problemText, gradeWithApi } from './ai.js';
+import { aiConf, AIS, API_AIS, aiName, aiCan, aiOptions, apiOptions, pickAi, pickApi, sendToClaude, connectorPrompt, explainWithApi, makeProblemsWithApi, problemText, gradeWithApi } from './ai.js';
 import { makePaper, DictationPlayer, gradeCard, CELL_SIZES, getCell, setCell } from './dictation.js';
 import { state, go, loadFriends, userPicker, subjectGroup } from './app.js';
 import { attachLookup, toggleTranslation, readAloud, stopReading, closePopup } from './lookup.js';
@@ -438,7 +438,11 @@ export async function viewStudy(el, { wbId, itemId }) {
       nums.append(...D.sentences.map((_, i) => h('button', { class: 'dict-num', text: String(i + 1), title: `${i + 1}번 다시 듣기`, onclick: () => player.again(i) })));
       wrap.append(status, h('div', { class: 'row wrap' }, playBtn, againBtn, restartBtn),
         h('div', { class: 'dict-nums-box' }, h('div', { class: 'dict-nums-label', text: '🔢 번호를 누르면 그 문장만 다시 들어요' }), nums),
-        h('div', { class: 'row wrap dict-opts' }, h('label', {}, '빠르기 ', speed), h('label', {}, '✏️ 칸 크기 ', cellSel)));
+        h('div', { class: 'row wrap dict-opts' }, h('label', {}, '빠르기 ', speed), h('label', {}, '✏️ 칸 크기 ', cellSel)),
+        // 탭에 쓰기 어려우면 공책에 쓰고 사진으로 제출
+        h('div', { class: 'dict-photo' },
+          h('button', { class: 'btn', text: '📷 종이에 쓴 것 사진으로 제출', onclick: () => photoSubmit() }),
+          h('span', { class: 'muted small', text: '탭에 쓰기 어려우면 공책에 번호를 붙여 받아쓰고, 사진을 찍어 올리세요. AI 가 사진을 보고 채점해요.' })));
       draw();
       // 세로 화면처럼 위쪽 칸이 낮으면 번호 버튼까지 보이게 받아쓰기 상자로 내려 준다
       requestAnimationFrame(() => {
@@ -471,21 +475,23 @@ export async function viewStudy(el, { wbId, itemId }) {
         if (item.type === 'dictation') { ink.clear(); saveNote(); player?.reset(); } else input.value = '';
         clear(result); content.scrollTop = 0;
       } });
-      const byApi = aiConf.hasKey ? h('button', { class: 'btn primary', text: '⚡ 바로 채점 (Claude API)', onclick: async (e) => {
+      // 키를 넣은 API 마다 "바로 채점" 버튼
+      const byApi = aiConf.apiList.map((p, i) => h('button', { class: `btn ${i ? '' : 'primary'}`, text: `⚡ 바로 채점 (${API_AIS[p].name} API)`, onclick: async (e) => {
         e.target.disabled = true;
-        clear(out).append(h('div', { class: 'expl-card waiting' }, h('strong', { text: '⚡ Claude 가 채점하는 중…' })));
+        aiConf.api = p;
+        clear(out).append(h('div', { class: 'expl-card waiting' }, h('strong', { text: `⚡ ${API_AIS[p].name} 가 채점하는 중…` })));
         try {
           if (!solution?.answer) solution = await get(`/api/items/${item.id}/solution`).catch(() => solution);
-          const g = await gradeWithApi({ item, answerText: solution?.answer, image, typed });
+          const g = await gradeWithApi({ p, item, answerText: solution?.answer, image, typed });
           const r = await post(`/api/attempts/${attemptId}/grade`, g);
           showGrade(r.grade);
         } catch (ex) { clear(out); toast(ex.message, { kind: 'error' }); }
         e.target.disabled = false;
-      } }) : null;
+      } }));
       // 쓰는 AI 마다 버튼 하나 (설정에서 여러 AI 를 켰으면 골라서 부탁)
       const seeBy = (k) => AIS[k].caps.connector !== false || (item.type === 'essay' && typed);
       const canSee = aiConf.enabled.some(seeBy);
-      const byAi = aiConf.enabled.map((k, i) => h('button', { class: `btn ${byApi || i ? '' : 'primary'}`, text: `${AIS[k].icon} ${AIS[k].name} 에게 채점 부탁`, disabled: !seeBy(k), onclick: async () => {
+      const byAi = aiConf.enabled.map((k, i) => h('button', { class: `btn ${byApi.length || i ? '' : 'primary'}`, text: `${AIS[k].icon} ${AIS[k].name} 에게 채점 부탁`, disabled: !seeBy(k), onclick: async () => {
         pickAi(`ai:${k}`);
         try {
           if (aiCan('connector')) await post(`/api/attempts/${attemptId}/grade-request`);
@@ -561,18 +567,62 @@ export async function viewStudy(el, { wbId, itemId }) {
       return wrap;
     }
 
-    async function submit() {
+    // 종이에 쓴 답을 사진으로: 고르기 → 미리 보기(돌리기) → 제출. 긴 변 1600px 흑백 PNG 로 줄여 보낸다
+    function photoSubmit() {
+      const f = h('input', { type: 'file', accept: 'image/*', capture: 'environment' });
+      f.onchange = async () => {
+        const file = f.files?.[0];
+        if (!file) return;
+        let img;
+        try { img = await loadImage(file); } catch { toast('사진을 열 수 없어요', { kind: 'error' }); return; }
+        let turn = 0;
+        const cv = h('canvas', { class: 'photo-preview' });
+        const paint = () => {
+          const MAX = 1600;
+          const k = Math.min(1, MAX / Math.max(img.width, img.height));
+          const w = Math.round(img.width * k), hh = Math.round(img.height * k);
+          const side = turn % 2 === 1;
+          cv.width = side ? hh : w; cv.height = side ? w : hh;
+          const g = cv.getContext('2d');
+          g.save();
+          g.translate(cv.width / 2, cv.height / 2);
+          g.rotate((turn * Math.PI) / 2);
+          g.filter = 'grayscale(1) contrast(1.2)';
+          g.drawImage(img, -w / 2, -hh / 2, w, hh);
+          g.restore();
+        };
+        paint();
+        modal('📷 사진으로 제출', h('div', { class: 'photo-box' },
+          h('p', { class: 'muted small', text: '글씨가 잘 보이는지 확인하세요. 옆으로 누워 있으면 돌려 주세요.' }), cv), [
+          { label: '↻ 돌리기', onClick: () => { turn = (turn + 1) % 4; paint(); return false; } },
+          { label: '다시 고르기', onClick: () => { f.value = ''; f.click(); } },
+          { label: '이 사진으로 제출', kind: 'primary', onClick: () => { submit({ photo: cv.toDataURL('image/png') }); } },
+        ], { wide: true });
+      };
+      f.click();
+    }
+    function loadImage(file) {
+      return new Promise((ok, no) => {
+        const url = URL.createObjectURL(file);
+        const im = new Image();
+        im.onload = () => { URL.revokeObjectURL(url); ok(im); };
+        im.onerror = (e) => { URL.revokeObjectURL(url); no(e); };
+        im.src = url;
+      });
+    }
+
+    async function submit({ photo = null } = {}) {
       const answer = item.type === 'choice' ? selected : item.type === 'speak' ? (input.dataset.said || '') : item.type === 'dictation' ? '' : input.value.trim();
       if (!answer && item.type === 'speak') { toast('🎤 읽기 시작을 누르고 소리 내어 읽어 보세요'); return; }
-      if (item.type === 'dictation' && ink.isEmpty()) { toast('오른쪽 칸에 받아쓴 글씨가 없어요'); return; }
+      if (item.type === 'dictation' && ink.isEmpty() && !photo) { toast('오른쪽 칸에 받아쓴 글씨가 없어요. 종이에 썼다면 📷 사진으로 제출을 누르세요'); return; }
       if (item.type === 'essay' && !answer && ink.isEmpty()) { toast('답을 타자로 쓰거나 오른쪽 노트에 써 주세요'); return; }
       if (!answer && !AI_GRADED.includes(item.type)) { toast(item.type === 'choice' ? '보기를 고르세요' : '답을 쓰세요'); return; }
       if (item.type === 'dictation') player?.stop();
-      const image = AI_GRADED.includes(item.type) && !ink.isEmpty() ? ink.toPNG(1000) : null;
+      const image = photo || (AI_GRADED.includes(item.type) && !ink.isEmpty() ? ink.toPNG(1000) : null);
       submitBtn.disabled = true;
       try {
         saveNote.flush();
-        const r = await post(`/api/items/${item.id}/attempts`, { answer, strokes: ink.visible(), durationMs: Date.now() - openedAt, image });
+        const r = await post(`/api/items/${item.id}/attempts`, { answer, strokes: photo ? [] : ink.visible(), durationMs: Date.now() - openedAt, image, photo: !!photo });
         lastSubmit = { attemptId: r.attemptId, typed: answer, image };
         solution = { answer: r.answer, explanation: r.explanation, score: r.score };
         const prev = wb.stats[item.id] || { tries: 0, ever: null };
@@ -686,7 +736,7 @@ export async function viewStudy(el, { wbId, itemId }) {
     askInput = h('textarea', { rows: 3, placeholder: '무엇이 궁금한지 써 보세요 (예: 둘째 줄이 왜 이렇게 되는지 모르겠어요)' });
     target = h('select', { class: 'target' },
       aiOptions({ selected: !aiConf.hasKey }),
-      aiConf.hasKey ? h('option', { value: 'api', text: '⚡ Claude API (내 키로 바로 답)', selected: true }) : null);
+      apiOptions({ label: (a) => `⚡ ${a.name} API (내 키로 바로 답)` }));
     const friends = await loadFriends();
     const people = friends.sort((a, b) => (b.role === 'teacher') - (a.role === 'teacher'));
     if (people.length) target.append(h('optgroup', { label: '선생님·친구에게' }, people.map((f) => h('option', { value: `u:${f.username}`, text: `${f.role === 'teacher' ? '👩‍🏫' : '🙂'} ${f.name}` }))));
@@ -712,7 +762,7 @@ export async function viewStudy(el, { wbId, itemId }) {
   }
 
   function explCard(e, fresh) {
-    const who = e.source === 'claude' ? `🤖 ${e.author || 'Claude'} (커넥터)` : e.source === 'api' ? `⚡ ${e.author || 'Claude'}` : `👩‍🏫 ${e.author}`;
+    const who = e.source === 'claude' ? `🤖 ${e.author || 'AI'} (커넥터)` : e.source === 'api' ? `⚡ ${e.author || 'AI'}` : `👩‍🏫 ${e.author}`;
     return h('div', { class: `expl-card ${fresh ? 'fresh' : ''}`, 'data-eid': String(e.id) },
       h('div', { class: 'expl-meta' }, h('strong', { text: who }), h('span', { class: 'muted small', text: fmtTime(e.createdAt) }),
         h('button', { class: 'icon-btn small', title: '지우기', text: '🗑', onclick: async (ev) => { await del(`/api/explanations/${e.id}`); ev.target.closest('.expl-card').remove(); } })),
@@ -732,14 +782,15 @@ export async function viewStudy(el, { wbId, itemId }) {
   async function doAsk(text, to, withNote) {
     text = (text || '').trim() || '이 문제를 어떻게 푸는지 모르겠어요.';
     const image = withNote ? ink.toPNG(900) : null;
-    if (to === 'api') {
-      const card = h('div', { class: 'expl-card fresh' }, h('div', { class: 'expl-meta' }, h('strong', { text: '⚡ Claude 가 쓰는 중…' })), h('div', { class: 'md' }));
+    const apiP = pickApi(to);
+    if (apiP) {
+      const card = h('div', { class: 'expl-card fresh' }, h('div', { class: 'expl-meta' }, h('strong', { text: `⚡ ${API_AIS[apiP].name} 가 쓰는 중…` })), h('div', { class: 'md' }));
       explList.prepend(card);
       const out = card.querySelector('.md');
       try {
         if (item.kind === 'problem' && !solution) solution = await get(`/api/items/${item.id}/solution`).catch(() => null);
         const attempts = item.kind === 'problem' ? (await get(`/api/attempts?itemId=${item.id}`)).attempts : [];
-        const r = await explainWithApi({ item, question: text, noteImage: image, attempts, solution, onText: (t) => { out.innerHTML = md(t); } });
+        const r = await explainWithApi({ p: apiP, item, question: text, noteImage: image, attempts, solution, onText: (t) => { out.innerHTML = md(t); } });
         const saved = await post('/api/explanations', { itemId: item.id, question: text, text: r.text, author: r.model, clientId: session.clientId });
         card.replaceWith(explCard(saved.explanation, true));
       } catch (e) {
@@ -829,7 +880,7 @@ export async function viewStudy(el, { wbId, itemId }) {
     const n = h('select', {}, [2, 3, 5].map((v) => h('option', { value: v, text: `${v}개`, selected: v === 3 })));
     const extra = h('input', { placeholder: '예: 조금 더 어렵게, 서술형으로' });
     const how = h('select', {},
-      aiConf.hasKey ? h('option', { value: 'api', text: '⚡ 내 API 키로 바로 만들기' }) : null,
+      apiOptions({ label: (a) => `⚡ ${a.name} API 로 바로 만들기 (내 키)` }),
       aiOptions({ make: true, selected: !aiConf.hasKey, label: (a) => `🤖 ${a.name} 앱·웹에 부탁하기 (커넥터)` }));
     if (!how.options.length) { toast(`${aiName()} 는 문제를 풀고에 넣을 수 없어요. 설정에서 API 키를 넣거나 AI 연결을 Claude 로 고르세요`, { kind: 'error', ms: 6000 }); return; }
     modal('✨ 비슷한 문제 만들기', h('div', {},
@@ -841,11 +892,12 @@ export async function viewStudy(el, { wbId, itemId }) {
           toast(sendToClaude(connectorPrompt.similar(item.id, n.value, extra.value)), { ms: 6000 });
           return;
         }
+        const ap = pickApi(how.value);
         close();
-        const wait = modal('문제를 만드는 중…', h('p', { text: 'Claude 가 비슷한 문제를 만들고 있어요. 잠시만 기다려 주세요.' }), []);
+        const wait = modal('문제를 만드는 중…', h('p', { text: `${API_AIS[ap].name} 가 비슷한 문제를 만들고 있어요. 잠시만 기다려 주세요.` }), []);
         try {
           if (!solution) solution = await get(`/api/items/${item.id}/solution`).catch(() => null);
-          const probs = await makeProblemsWithApi({ source: problemText(item, { solution }), n: Number(n.value), request: extra.value });
+          const probs = await makeProblemsWithApi({ p: ap, source: problemText(item, { solution }), n: Number(n.value), request: extra.value });
           const r = await post(`/api/units/${item.unit.id}/items/bulk`, { items: probs, similarTo: item.id, author: 'ai' });
           wait.close();
           await reload(r.ids[0]);

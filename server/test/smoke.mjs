@@ -499,6 +499,11 @@ await step('받아쓰기·서술형: 제출 → AI 채점 (API·커넥터)', asy
   assert.equal(at.correct, null);
   assert.equal(at.answer, '나는 학교에 갑니다.\n꽃이 활짝 피었어요.\n하늘이 맑아요.');
   assert.equal((await fetch(`${BASE}/api/attempts/${at.attemptId}/image.png`, { headers: { authorization: `Bearer ${A}` } })).status, 200);
+  // 종이에 쓴 것을 사진으로 낸다: 글씨(strokes) 없이 사진만으로 제출된다
+  const ph = await api(A, 'POST', `/api/items/${dict.id}/attempts`, { answer: '', strokes: [], image: PNG, photo: true });
+  assert.equal(ph.correct, null);
+  assert.equal((await fetch(`${BASE}/api/attempts/${ph.attemptId}/image.png`, { headers: { authorization: `Bearer ${A}` } })).status, 200);
+  await assert.rejects(api(A, 'POST', `/api/items/${dict.id}/attempts`, { answer: '', strokes: [], photo: true }), { status: 400 }); // 사진 없이 photo 만
   // 커넥터 AI 에게 채점 부탁 → MCP 로 읽고 점수 보내기
   const sa2 = await stream(A);
   await api(A, 'POST', `/api/attempts/${at.attemptId}/grade-request`);
@@ -521,7 +526,7 @@ await step('받아쓰기·서술형: 제출 → AI 채점 (API·커넥터)', asy
   sa2.close();
   assert.equal((await mcp('get_grading_requests', {})).content[0].text.includes('기다리는 답안이 없습니다'), true);
   const list = (await api(A, 'GET', `/api/attempts?itemId=${dict.id}`)).attempts;
-  assert.equal(list[0].score, 66.7);
+  assert.equal(list.find((x) => x.id === at.attemptId).score, 66.7);
   assert.equal((await api(A, 'GET', `/api/attempts/${at.attemptId}`)).grade.results.length, 3);
   // 다시 연습 → 다 맞음 (앱에서 API 키로 채점한 결과 저장)
   const at2 = await api(A, 'POST', `/api/items/${dict.id}/attempts`, { answer: '', strokes: stroke, image: PNG });
@@ -570,6 +575,69 @@ await step('AI 커넥터 계정: 다른 계정의 커넥터로 대신 처리', a
   await api(A, 'DELETE', `/api/me/connector/managed/${mg.managed[0].id}`);
   assert.equal((await mcp('get_wrong_notes', { user: 'bob' })).isError, true);
   assert.equal((await api(B, 'GET', '/api/me')).user.connector, null);
+});
+
+await step('AI 커넥터 계정 여러 개 (학원·집)', async () => {
+  const D = (await api(null, 'POST', '/api/signup', { username: 'dave', password: 'secret12', name: '데이브' })).token;
+  const bobToken = (await api(B, 'POST', '/api/tokens', { name: 'bob-mcp' })).token;
+  const mcpAs = async (tok, name, args) => (await (await fetch(`${BASE}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${tok}` }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) })).json()).result;
+  await assert.rejects(api(D, 'PUT', '/api/me/connector', { usernames: 'alice, nobody' }), { status: 404 });
+  const set = await api(D, 'PUT', '/api/me/connector', { usernames: 'alice, bob, dave' }); // 내 아이디는 빠진다
+  assert.deepEqual(set.accounts.map((x) => x.username), ['alice', 'bob']);
+  assert.deepEqual((await api(D, 'GET', '/api/me')).user.connectors.map((x) => x.username), ['alice', 'bob']);
+  // 두 계정 어느 커넥터로든 dave 대신 처리
+  assert.equal((await mcpAs(apiToken, 'get_wrong_notes', { user: 'dave' })).isError, undefined);
+  assert.equal((await mcpAs(bobToken, 'get_wrong_notes', { user: 'dave' })).isError, undefined);
+  assert.match((await mcpAs(bobToken, 'list_my_students', {})).content[0].text, /- dave/);
+  // 하나로 줄이면 빠진 계정은 안 됨
+  await api(D, 'PUT', '/api/me/connector', { usernames: ['bob'] });
+  assert.equal((await mcpAs(apiToken, 'get_wrong_notes', { user: 'dave' })).isError, true);
+  assert.equal((await mcpAs(bobToken, 'get_wrong_notes', { user: 'dave' })).isError, undefined);
+  await api(D, 'PUT', '/api/me/connector', { usernames: '' });
+  assert.deepEqual((await api(D, 'GET', '/api/me')).user.connectors, []);
+});
+
+await step('감독관: 전체·학년·과목 범위로 풀이 기록 보기', async () => {
+  const E = (await api(null, 'POST', '/api/signup', { username: 'erin', password: 'secret12', name: '에린' })).token;
+  const mk = async (title, grade, subject) => {
+    const w = (await api(E, 'POST', '/api/workbooks', { title, grade, subject, units: [{ title: '1단원', items: [{ kind: 'problem', title: `${title} 문제`, body: '1+1?', type: 'short', answer: '2' }] }] })).workbook;
+    const full = (await api(E, 'GET', `/api/workbooks/${w.id}`)).workbook;
+    const it = full.units[0].items[0];
+    return (await api(E, 'POST', `/api/items/${it.id}/attempts`, { answer: '2' })).attemptId;
+  };
+  const math = await mk('중1 수학', '중1', '수학');
+  const kor = await mk('중1 국어', '중1', '국어');
+  const hs = await mk('고1 수학', '고1', '수학Ⅰ');
+  // 등록 전에는 못 봄
+  await assert.rejects(api(B, 'GET', `/api/students/${(await api(E, 'GET', '/api/me')).user.id}/attempts`), { status: 404 });
+  await assert.rejects(api(E, 'POST', '/api/me/supervisors', { username: 'nobody' }), { status: 404 });
+  // bob: 수학만, alice: 중등 전체
+  const sa = await stream(B);
+  let r = await api(E, 'POST', '/api/me/supervisors', { username: 'bob', subject: '수학' });
+  assert.equal((await sa.wait('student-added')).scope, '수학');
+  sa.close();
+  r = await api(E, 'POST', '/api/me/supervisors', { username: 'alice', grade: '중' });
+  assert.deepEqual(r.supervisors.map((x) => `${x.user.username}:${x.scope}`).sort(), ['alice:중등 전체', 'bob:수학']);
+  const eid = (await api(E, 'GET', '/api/me')).user.id;
+  const ids = async (T) => (await api(T, 'GET', `/api/students/${eid}/attempts`)).attempts.map((a) => a.id).sort();
+  assert.deepEqual(await ids(B), [math, hs].sort()); // 수학 (수학Ⅰ 포함)
+  assert.deepEqual(await ids(A), [math, kor].sort()); // 중등 전체
+  // 친구 목록에 관리학생·감독관으로
+  const bf = (await api(B, 'GET', '/api/friends')).friends.find((f) => f.username === 'erin');
+  assert.equal(bf.student, true);
+  assert.deepEqual(bf.scopes, ['수학']);
+  assert.equal((await api(E, 'GET', '/api/friends')).friends.find((f) => f.username === 'bob').supervisor, true);
+  assert.deepEqual((await api(B, 'GET', '/api/students')).students.map((x) => x.username), ['erin']);
+  // 범위 밖 기록은 자세히도 못 봄
+  assert.equal((await api(B, 'GET', `/api/attempts/${math}`)).attempt.id, math);
+  await assert.rejects(api(B, 'GET', `/api/attempts/${kor}`), { status: 404 });
+  // 학생이 빼면 못 봄
+  const bobSup = r.supervisors.find((x) => x.user.username === 'bob');
+  await api(E, 'DELETE', `/api/me/supervisors/${bobSup.id}`);
+  await assert.rejects(api(B, 'GET', `/api/students/${eid}/attempts`), { status: 404 });
+  // 감독관이 스스로 그만두기
+  await api(A, 'DELETE', `/api/students/${eid}`);
+  assert.deepEqual((await api(A, 'GET', '/api/students')).students, []);
 });
 
 await step('Begent 계정(SSO) 로그인: 연결·새로 시작·웹훅', async () => {
