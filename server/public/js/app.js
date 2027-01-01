@@ -3,7 +3,7 @@ import { session, api, get, post, put, patch, del, bus, connectLive, disconnectL
 import { h, $, clear, toast, modal, ask, confirmBox, fmtTime, copyText, ring, native, platform, deviceName, openExternal, debounce } from './util.js';
 import { mdEl } from './md.js';
 import { call } from './rtc.js';
-import { aiConf, MODELS, MODEL_COST, AIS, aiName, aiCanMake, sendToClaude, connectorPrompt } from './ai.js';
+import { aiConf, MODELS, MODEL_COST, AIS, aiName, aiCanMake, anyAiCanMake, chooseAi, sendToClaude, connectorPrompt } from './ai.js';
 
 export const state = { me: null, friends: null, studying: null };
 export const go = (hash) => { if (location.hash === hash) route(); else location.hash = hash; };
@@ -430,18 +430,20 @@ function importWorkbook() {
 }
 
 async function aiWorkbook() {
-  if (!aiCanMake()) { toast(`${aiName()} 는 문제집을 풀고에 넣을 수 없어요. 설정 → AI 연결에서 Claude 를 고르세요`, { kind: 'error', ms: 6000 }); return; }
+  if (!anyAiCanMake()) { toast(`${aiName()} 는 문제집을 풀고에 넣을 수 없어요. 설정 → AI 연결에서 Claude 를 고르세요`, { kind: 'error', ms: 6000 }); return; }
+  if (!aiCanMake()) aiConf.provider = aiConf.enabled.find((k) => aiCanMakeFor(AIS[k]));
   const topic = await ask('🤖 AI 로 문제집 만들기', {
     label: `${aiName()} 에게 부탁할 내용 (${aiName()} 에 풀고가 연결되어 있어야 합니다)`, multiline: true,
     placeholder: `예: 중2 일차함수, 단원 3개, 단원마다 문제 6개와 종합테스트 4문제\n예: (교재 사진을 ${aiName()} 에 함께 올리고) 이 교재 3단원을 참고해서`, ok: `${aiName()} 로 보내기`,
   });
   if (!topic) return;
-  toast(sendToClaude(connectorPrompt.newWorkbook(topic)), { ms: 7000 });
+  if (await chooseAi({ make: true })) toast(sendToClaude(connectorPrompt.newWorkbook(topic)), { ms: 7000 });
 }
 
 // 내가 가진 종이 문제집을 동영상으로 찍어 AI 에게 풀고 문제집으로 만들어 달라고 하는 방법 + 저작권 안내
 const COPYRIGHT_NOTE = '구매한 문제집을 옮겨 만든 문제집은 나(와 함께 공부하는 가족)만 쓰세요. 친구에게 공유하거나 스토어에 전체 공개하면 출판사·저자의 저작권을 침해하는 저작권법 위반이 됩니다.';
 function bookGuide() {
+  if (!aiCanMake() && anyAiCanMake()) aiConf.provider = aiConf.enabled.find((k) => aiCanMakeFor(AIS[k]));
   const can = aiCanMake();
   const step = (n, title, text, ...more) => h('div', { class: 'guide-step' }, h('strong', { text: `${n}. ${title}` }), h('p', { text }), ...more);
   // 내 컴퓨터 파일을 열 수 있는 PC 프로그램: Claude 는 Claude 데스크톱, Gemini 는 Antigravity
@@ -460,8 +462,12 @@ function bookGuide() {
     h('div', { class: 'notice-bar' }, h('strong', { text: '⚠️ 저작권 주의 ' }), COPYRIGHT_NOTE),
     can ? null : h('p', { class: 'muted small', text: `지금 고른 ${aiName()} 는 풀고에 문제집을 넣을 수 없어요. ⚙️ 설정 → AI 연결에서 Claude 를 고르세요.` })), [
     { label: '닫기' },
-    can ? { label: `${aiName()} 에게 부탁 보내기`, kind: 'primary', onClick: () => { toast(sendToClaude(connectorPrompt.fromBook(where.value.trim().replace(/^"|"$/g, ''))), { ms: 7000 }); } } : null,
-  ].filter(Boolean), { wide: true });
+    // 쓰는 AI 마다 보내기 버튼
+    ...aiConf.enabled.filter((k) => aiCanMakeFor(AIS[k])).map((k, i) => ({ label: `${AIS[k].icon} ${AIS[k].name} 에게 부탁 보내기`, kind: i ? '' : 'primary', onClick: () => {
+      aiConf.provider = k;
+      toast(sendToClaude(connectorPrompt.fromBook(where.value.trim().replace(/^"|"$/g, ''))), { ms: 7000 });
+    } })),
+  ], { wide: true });
 }
 
 // ---------- 문제집 ----------
@@ -670,14 +676,25 @@ async function viewSettings(el) {
   const cost = h('p', { class: 'muted small' });
   const drawCost = () => { cost.textContent = `가격은 토큰 100만 개당 입력 / 출력 (2026년 12월 Anthropic 가격표). 질문 하나에 대략 ${MODEL_COST[model.value] || ''} 듭니다 (설명 길이에 따라 달라요).`; };
   model.onchange = drawCost; drawCost();
-  // AI 고르기 + 고른 AI 의 연결 방법·제약
+  // 쓰는 AI 고르기 (여러 개) + 보고 있는 AI 의 연결 방법·제약
   const aiBox = h('div');
+  let viewing = aiConf.provider;
   const drawAi = () => {
-    const cur = aiConf.provider;
+    const on = aiConf.enabled;
+    const cur = viewing;
     const ai = AIS[cur];
+    const using = on.includes(cur);
+    const toggle = () => {
+      if (using && on.length === 1) { toast('AI 를 하나는 써야 해요'); return; }
+      aiConf.enabled = using ? on.filter((k) => k !== cur) : [...on, cur];
+      drawAi();
+      toast(using ? `${ai.name} 를 빼었어요` : `${ai.name} 도 쓰도록 했어요. 질문할 때 고를 수 있어요`);
+    };
     clear(aiBox).append(
-      h('div', { class: 'ai-pick' }, Object.entries(AIS).map(([k, a]) => h('button', { class: `ai-opt ${k === cur ? 'on' : ''}`, onclick: () => { aiConf.provider = k; drawAi(); toast(`${a.name} 를 쓰도록 바꿨어요`); } },
-        h('strong', { text: `${a.icon} ${a.name}` }), h('span', { class: 'small', text: a.verified ? '✓ 확인됨' : '확인 전' })))),
+      h('p', { class: 'muted small', text: '쓰는 AI 를 여러 개 켜 두면, 질문·채점·문제 만들기를 부탁할 때 어느 AI 에게 보낼지 고를 수 있어요. 마지막에 고른 AI 가 다음에 먼저 골라져 있어요.' }),
+      h('div', { class: 'ai-pick' }, Object.entries(AIS).map(([k, a]) => h('button', { class: `ai-opt ${k === cur ? 'on' : ''}`, onclick: () => { viewing = k; drawAi(); } },
+        h('strong', { text: `${a.icon} ${a.name}` }), h('span', { class: 'small', text: on.includes(k) ? '✅ 사용 중' : a.verified ? '✓ 확인됨' : '확인 전' })))),
+      h('div', { class: 'row' }, h('button', { class: `btn ${using ? '' : 'primary'}`, text: using ? `${ai.name} 빼기` : `${ai.name} 사용하기`, onclick: toggle })),
       h('p', { text: ai.summary }),
       h('div', { class: 'ai-limits' }, h('strong', { text: '제약 사항' }), h('ul', {}, ai.limits.map((t) => h('li', { text: t }))),
         h('p', { class: 'small' }, `질문 → 앱으로 설명 받기: ${ai.caps.connector && ai.caps.write ? '⭕' : ai.caps.connector ? '△ 대화창에서만' : '✕ (문제를 질문에 담아 보냄)'}`, ' · ',

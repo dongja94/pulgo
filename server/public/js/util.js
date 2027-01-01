@@ -22,6 +22,7 @@ export const $ = (sel, root = document) => root.querySelector(sel);
 export const clear = (el) => { while (el.firstChild) el.firstChild.remove(); return el; };
 
 export function toast(msg, { action, onAction, ms = 3500, kind = '' } = {}) {
+  if (!msg) return; // 알릴 말이 없으면(예: 안내 창을 대신 띄움) 그냥 넘어간다
   let box = $('#toasts');
   if (!box) { box = h('div', { id: 'toasts' }); document.body.append(box); }
   const t = h('div', { class: `toast ${kind}` }, h('span', { text: msg }));

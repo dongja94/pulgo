@@ -1,10 +1,11 @@
 // AI: (1) 커넥터 방식 — 고른 AI(Claude·ChatGPT·Gemini) 앱/웹으로 짧은 질문을 넘기면 AI 가 풀고 MCP 로 문제·노트를 읽고 설명을 앱으로 보낸다 (API 요금 없음)
 //     (2) API 키 방식 — 설정에 내 Anthropic API 키를 넣으면 앱이 직접 Claude API 를 부른다 (키는 이 기기에만 저장)
-import { native, copyText, openExternal } from './util.js';
+import { native, copyText, openExternal, h, modal } from './util.js';
 
 const KEY = 'pulgo.apiKey';
 const MODEL = 'pulgo.model';
-const PROVIDER = 'pulgo.ai';
+const PROVIDER = 'pulgo.ai'; // 기본(마지막으로 고른) AI
+const ENABLED = 'pulgo.ais'; // 쓰는 AI 들 (여러 개) — 질문할 때 이 중에서 고른다
 const FOR = 'pulgo.connectorFor'; // AI 커넥터 계정을 따로 정했으면 내 아이디 (요청 글에 넣는다)
 // API 키 방식에서 쓰는 Claude 모델. 가격은 토큰 100만 개당 입력/출력 (Anthropic 가격표, 2026년 12월)
 export const MODELS = [
@@ -55,7 +56,19 @@ export const aiConf = {
   set model(v) { localStorage.setItem(MODEL, v); },
   get hasKey() { return !!this.key; },
   get provider() { const p = localStorage.getItem(PROVIDER); return AIS[p] ? p : 'claude'; },
-  set provider(v) { localStorage.setItem(PROVIDER, v); },
+  set provider(v) { localStorage.setItem(PROVIDER, v); if (!this.enabled.includes(v)) this.enabled = [...this.enabled, v]; },
+  // 쓰는 AI 목록. 예전 설정(하나만 고름)은 그 하나로 시작한다
+  get enabled() {
+    let v = [];
+    try { v = JSON.parse(localStorage.getItem(ENABLED) || '[]'); } catch {}
+    v = Array.isArray(v) ? v.filter((k) => AIS[k]) : [];
+    return v.length ? v : [this.provider];
+  },
+  set enabled(list) {
+    const v = Object.keys(AIS).filter((k) => list.includes(k)); // AIS 순서대로
+    localStorage.setItem(ENABLED, JSON.stringify(v));
+    if (v.length && !v.includes(this.provider)) localStorage.setItem(PROVIDER, v[0]);
+  },
   get ai() { return AIS[this.provider]; },
   // 다른 계정(예: 부모님)의 커넥터를 함께 쓰면 내 풀고 아이디. 요청 글에 넣어 AI 가 user 로 넘기게 한다
   get forUser() { return localStorage.getItem(FOR) || ''; },
@@ -63,6 +76,32 @@ export const aiConf = {
 };
 export const aiName = () => aiConf.ai.name;
 export const aiCan = (cap) => aiConf.ai.caps[cap] !== false;
+const canMakeAi = (ai) => ai.caps.connector !== false && ai.caps.write !== false;
+
+// 질문·부탁할 때 고르는 목록: 쓰는 AI 마다 <option value="ai:claude">. make: 문제를 넣을 수 있는 AI 만
+export function aiOptions({ make = false, selected = true, label = (a) => `🤖 ${a.name} (내 ${a.name} 앱·웹)` } = {}) {
+  return aiConf.enabled.filter((k) => !make || canMakeAi(AIS[k]))
+    .map((k) => h('option', { value: `ai:${k}`, text: label(AIS[k]), selected: selected && k === aiConf.provider }));
+}
+// 보낼 AI 고르기: 쓰는 AI 가 하나면 바로 그것, 여럿이면 고르는 창. 취소하면 null
+export function chooseAi({ make = false, title = '어느 AI 에게 보낼까요?' } = {}) {
+  const ks = aiConf.enabled.filter((k) => !make || canMakeAi(AIS[k]));
+  if (ks.length <= 1) { if (ks[0]) aiConf.provider = ks[0]; return Promise.resolve(ks[0] || null); }
+  return new Promise((ok) => {
+    let done = false;
+    const m = modal(title, h('div', { class: 'ai-pick' }, ks.map((k) => h('button', {
+      class: `ai-opt ${k === aiConf.provider ? 'on' : ''}`,
+      onclick: () => { done = true; aiConf.provider = k; m.close(); ok(k); },
+    }, h('strong', { text: `${AIS[k].icon} ${AIS[k].name}` })))), [{ label: '취소' }], { onClose: () => { if (!done) ok(null); } });
+  });
+}
+// 고른 값이 AI 면 그 AI 로 바꾸고(다음에도 기본) true
+export function pickAi(value) {
+  const k = String(value || '').startsWith('ai:') ? value.slice(3) : null;
+  if (!k || !AIS[k]) return false;
+  aiConf.provider = k;
+  return true;
+}
 
 // ---------- (1) 커넥터 방식: 고른 AI 앱·웹으로 질문을 넘긴다 ----------
 // 커넥터 계정을 따로 정했으면 요청 글 끝에 내 아이디를 붙인다 (AI 가 풀고 도구에 user 로 넘긴다)
@@ -84,8 +123,36 @@ export function sendToAi(text) {
     return 'Claude 앱으로 보냈습니다. 안 보이면 입력창에 붙여넣으세요 (복사해 두었습니다)';
   }
   const fits = ai.caps.prefill && prompt.length <= 6000;
-  openExternal(ai.open(fits ? prompt : ''));
-  return fits ? `${ai.name} 를 열었습니다. 보내기를 누르세요` : `질문을 복사해 두었습니다. ${ai.name} 입력창에 붙여넣고 보내세요`;
+  if (fits) {
+    openExternal(ai.open(prompt));
+    return `${ai.name} 를 열었습니다. 보내기를 누르세요`;
+  }
+  // 질문을 채워 열 수 없으면(Gemini, 너무 긴 질문) 열기 전에 붙여넣기 안내. "다음에 보지 않기" 면 바로 연다
+  const paste = '질문을 복사해 두었습니다. 입력창에 붙여넣고 보내세요';
+  if (localStorage.getItem(PASTE_HINT + aiConf.provider)) {
+    openExternal(ai.open(''));
+    return `${paste} (Ctrl+V)`;
+  }
+  pasteHint(ai, aiConf.provider);
+  return null; // 안내 창이 대신 알린다
+}
+const PASTE_HINT = 'pulgo.pasteHint.';
+function pasteHint(ai, key) {
+  const skip = h('input', { type: 'checkbox' });
+  modal(`${ai.icon} ${ai.name} 에 질문 붙여넣기`, h('div', { class: 'paste-hint' },
+    h('p', {}, `${ai.name} 는 풀고에서 질문을 바로 넣어 줄 수 없어서, 질문을 `, h('strong', { text: '복사해 두었어요.' })),
+    h('ol', { class: 'steps' },
+      h('li', { text: `아래 "${ai.name} 열기" 를 눌러요.` }),
+      h('li', {}, `${ai.name} 입력창을 누르고 `, h('strong', { text: '붙여넣기' }), ' 를 하면 질문이 자동으로 들어가요.'),
+      h('li', { text: '보내기를 누르면 끝!' })),
+    h('p', { class: 'muted small', text: 'PC: 입력창 클릭 → Ctrl+V · 휴대폰·태블릿: 입력창을 길게 눌러 "붙여넣기"' }),
+    h('label', { class: 'tool-check' }, skip, '다음에 보지 않기')), [
+    { label: '취소' },
+    { label: `${ai.name} 열기`, kind: 'primary', onClick: () => {
+      if (skip.checked) localStorage.setItem(PASTE_HINT + key, '1');
+      openExternal(ai.open(''));
+    } },
+  ]);
 }
 export const sendToClaude = sendToAi; // 예전 이름
 
@@ -123,6 +190,8 @@ export const connectorPrompt = {
 };
 // 문제를 앱에 넣어야 하는 부탁(비슷한 문제·단원 문제·문제집 만들기)은 쓰기가 되는 AI 만
 export const aiCanMake = () => aiCan('connector') && aiCan('write');
+// 쓰는 AI 중 하나라도 문제를 넣을 수 있는지
+export const anyAiCanMake = () => aiConf.enabled.some((k) => canMakeAi(AIS[k]));
 
 // ---------- (2) API 키 방식 ----------
 const API = 'https://api.anthropic.com/v1/messages';

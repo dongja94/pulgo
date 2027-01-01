@@ -164,6 +164,27 @@ await step('선생님에게 질문 → 답이 앱으로', async () => {
   sb.close();
 });
 
+await step('OAuth 커넥터 연결: 등록 → 동의 → 코드 → 토큰 → /mcp', async () => {
+  const redirect = 'https://oauth-redirect.googleusercontent.com/r/test';
+  const reg = await fetch(`${BASE}/oauth/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client_name: 'Gemini', redirect_uris: [redirect] }) }).then((r) => r.json());
+  const verifier = crypto.randomBytes(32).toString('base64url');
+  const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+  const q = new URLSearchParams({ response_type: 'code', client_id: reg.client_id, redirect_uri: redirect, code_challenge: challenge, code_challenge_method: 'S256', state: 'st1' });
+  const consent = await (await fetch(`${BASE}/oauth/authorize?${q}`)).text();
+  const rid = /name="rid" value="([^"]+)"/.exec(consent)[1];
+  const post = await fetch(`${BASE}/oauth/authorize`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ rid, action: 'allow', username: 'alice', password: 'secret12' }) });
+  // 302 가 아니라 meta refresh 페이지 (CSP form-action 이 리다이렉트 체인을 막지 않게)
+  assert.equal(post.status, 200);
+  const html = await post.text();
+  const to = new URL(/http-equiv="refresh" content="0;url=([^"]+)"/.exec(html)[1].replaceAll('&amp;', '&'));
+  assert.equal(to.origin + to.pathname, redirect);
+  assert.equal(to.searchParams.get('state'), 'st1');
+  const tok = await fetch(`${BASE}/oauth/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'authorization_code', code: to.searchParams.get('code'), redirect_uri: redirect, client_id: reg.client_id, code_verifier: verifier }) }).then((r) => r.json());
+  assert.ok(tok.access_token);
+  const init = await fetch(`${BASE}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${tok.access_token}` }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } }) });
+  assert.equal(init.status, 200);
+});
+
 await step('MCP: 지금 문제 보기·설명 보내기·비슷한 문제', async () => {
   apiToken = (await api(A, 'POST', '/api/tokens', { name: 'test' })).token;
   const mcp = async (method, params = {}) => {

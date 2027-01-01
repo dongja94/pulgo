@@ -3,7 +3,7 @@ import { get, put, post, del, bus, session } from './api.js';
 import { h, clear, toast, modal, confirmBox, fmtTime, debounce, deviceName } from './util.js';
 import { md, mdEl, mdInline } from './md.js';
 import { InkCanvas, inkToolbar } from './ink.js';
-import { aiConf, aiName, aiCan, aiCanMake, sendToClaude, connectorPrompt, explainWithApi, makeProblemsWithApi, problemText, gradeWithApi } from './ai.js';
+import { aiConf, AIS, aiName, aiCan, aiOptions, pickAi, sendToClaude, connectorPrompt, explainWithApi, makeProblemsWithApi, problemText, gradeWithApi } from './ai.js';
 import { makePaper, DictationPlayer, gradeCard, CELL_SIZES, getCell, setCell } from './dictation.js';
 import { state, go, loadFriends, userPicker, subjectGroup } from './app.js';
 import { attachLookup, toggleTranslation, readAloud, stopReading, closePopup } from './lookup.js';
@@ -482,8 +482,11 @@ export async function viewStudy(el, { wbId, itemId }) {
         } catch (ex) { clear(out); toast(ex.message, { kind: 'error' }); }
         e.target.disabled = false;
       } }) : null;
-      const canSee = aiCan('connector') || (item.type === 'essay' && typed);
-      const byAi = h('button', { class: `btn ${byApi ? '' : 'primary'}`, text: `🤖 ${aiName()} 에게 채점 부탁`, disabled: !canSee, onclick: async () => {
+      // 쓰는 AI 마다 버튼 하나 (설정에서 여러 AI 를 켰으면 골라서 부탁)
+      const seeBy = (k) => AIS[k].caps.connector !== false || (item.type === 'essay' && typed);
+      const canSee = aiConf.enabled.some(seeBy);
+      const byAi = aiConf.enabled.map((k, i) => h('button', { class: `btn ${byApi || i ? '' : 'primary'}`, text: `${AIS[k].icon} ${AIS[k].name} 에게 채점 부탁`, disabled: !seeBy(k), onclick: async () => {
+        pickAi(`ai:${k}`);
         try {
           if (aiCan('connector')) await post(`/api/attempts/${attemptId}/grade-request`);
           toast(sendToClaude(connectorPrompt.grade(attemptId, item, typed)), { ms: 6000 });
@@ -492,7 +495,7 @@ export async function viewStudy(el, { wbId, itemId }) {
             h('p', { class: 'muted small', text: back ? `${aiName()} 대화창에서 보내기를 누르세요. 채점이 끝나면 점수가 이 화면에 나타나요.` : `${aiName()} 는 결과를 풀고로 보내 줄 수 없어서 대화창에 나와요.` })));
           waitingGrade = attemptId;
         } catch (ex) { toast(ex.message, { kind: 'error' }); }
-      } });
+      } }));
       function showGrade(g) {
         waitingGrade = null;
         clear(out).append(gradeCard(g, { item }));
@@ -504,7 +507,7 @@ export async function viewStudy(el, { wbId, itemId }) {
       panel.append(
         h('div', { class: 'verdict essay', text: item.type === 'dictation' ? '✏️ 제출했어요! AI 에게 채점을 받아 보세요' : '✍️ 제출했어요! AI 에게 채점을 받아 보세요' }),
         h('div', { class: 'row wrap' }, byApi, byAi, retry),
-        !canSee ? h('p', { class: 'muted small', text: `${aiName()} 는 풀고 커넥터를 쓸 수 없어 손글씨를 볼 수 없어요. 설정에서 Claude API 키를 넣거나 커넥터가 되는 AI 를 고르세요.` }) : null,
+        !canSee ? h('p', { class: 'muted small', text: `${aiConf.enabled.map((k) => AIS[k].name).join('·')} 는 풀고 커넥터를 쓸 수 없어 손글씨를 볼 수 없어요. 설정에서 Claude API 키를 넣거나 커넥터가 되는 AI 를 고르세요.` }) : null,
         out);
       return panel;
     }
@@ -682,7 +685,7 @@ export async function viewStudy(el, { wbId, itemId }) {
   async function renderAi() {
     askInput = h('textarea', { rows: 3, placeholder: '무엇이 궁금한지 써 보세요 (예: 둘째 줄이 왜 이렇게 되는지 모르겠어요)' });
     target = h('select', { class: 'target' },
-      h('option', { value: 'claude', text: `🤖 ${aiName()} (내 ${aiName()} 앱·웹)` }),
+      aiOptions({ selected: !aiConf.hasKey }),
       aiConf.hasKey ? h('option', { value: 'api', text: '⚡ Claude API (내 키로 바로 답)', selected: true }) : null);
     const friends = await loadFriends();
     const people = friends.sort((a, b) => (b.role === 'teacher') - (a.role === 'teacher'));
@@ -695,7 +698,7 @@ export async function viewStudy(el, { wbId, itemId }) {
         askInput,
         h('div', { class: 'row' }, target, h('label', { class: 'tool-check' }, withNote, '노트 함께')),
         h('button', { class: 'btn primary', text: '질문하기', onclick: () => doAsk(askInput.value, target.value, withNote.checked) }),
-        h('p', { class: 'muted small', text: aiConf.hasKey ? '' : `${aiName()} 에 풀고를 연결해 두면, ${aiName()} 가 이 문제와 노트를 보고 설명을 이 화면으로 보내 줍니다. (설정 → AI 연결)` })),
+        h('p', { class: 'muted small', text: aiConf.hasKey ? '' : `${aiName()} 등 AI 에 풀고를 연결해 두면, AI 가 이 문제와 노트를 보고 설명을 이 화면으로 보내 줍니다. (설정 → AI 연결)` })),
       h('h3', { text: '설명' }), explList);
     loadExpl();
   }
@@ -750,6 +753,7 @@ export async function viewStudy(el, { wbId, itemId }) {
       if (to.startsWith('u:')) {
         toast('질문을 보냈습니다. 답이 오면 이 화면에 나타납니다');
       } else {
+        pickAi(to); // 고른 AI 로 보내고, 다음에도 먼저 고른다
         waitQid = r.question.id;
         const msg = sendToClaude(connectorPrompt.question(r.question.id, text, item));
         toast(msg, { ms: 6000 });
@@ -826,14 +830,14 @@ export async function viewStudy(el, { wbId, itemId }) {
     const extra = h('input', { placeholder: '예: 조금 더 어렵게, 서술형으로' });
     const how = h('select', {},
       aiConf.hasKey ? h('option', { value: 'api', text: '⚡ 내 API 키로 바로 만들기' }) : null,
-      aiCanMake() ? h('option', { value: 'claude', text: `🤖 ${aiName()} 앱·웹에 부탁하기 (커넥터)` }) : null);
+      aiOptions({ make: true, selected: !aiConf.hasKey, label: (a) => `🤖 ${a.name} 앱·웹에 부탁하기 (커넥터)` }));
     if (!how.options.length) { toast(`${aiName()} 는 문제를 풀고에 넣을 수 없어요. 설정에서 API 키를 넣거나 AI 연결을 Claude 로 고르세요`, { kind: 'error', ms: 6000 }); return; }
     modal('✨ 비슷한 문제 만들기', h('div', {},
       h('p', { class: 'muted', text: `"${item.title}" 와 비슷한 문제를 만들어 이 문제 바로 다음에 나만 보는 추가문제로 넣습니다. 문제집 자체는 바뀌지 않아요.` }),
       h('label', { class: 'field' }, '개수', n), h('label', { class: 'field' }, '요청 (선택)', extra), h('label', { class: 'field' }, '방법', how)), [
       { label: '취소' },
       { label: '만들기', kind: 'primary', onClick: async (close) => {
-        if (how.value === 'claude') {
+        if (pickAi(how.value)) {
           toast(sendToClaude(connectorPrompt.similar(item.id, n.value, extra.value)), { ms: 6000 });
           return;
         }

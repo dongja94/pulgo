@@ -154,8 +154,8 @@ export function oauthRoutes(ctx) {
   }
 
   // ----- 동의 화면 -----
-  function page(res, { title, body, formTarget }) {
-    const html = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  function page(res, { title, body, formTarget, head = '' }) {
+    const html = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${head}
 <title>${esc(title)} · 풀고</title><link rel="stylesheet" href="/style.css"><link rel="icon" href="/icon.png"></head>
 <body class="oauth-page"><main class="oauth-box"><div class="oauth-brand"><img src="/icon.png" alt=""><span>풀고</span></div>${body}</main></body></html>`;
     // 동의한 뒤 Claude 로 돌아가는 주소로 폼을 보낼 수 있게 한다
@@ -230,8 +230,17 @@ ${who}${error ? `<p class="error">${esc(error)}</p>` : ''}${ssoBtn}
       const u = new URL(r.redirectUri);
       for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v);
       if (r.state) u.searchParams.set('state', r.state);
-      res.writeHead(302, { location: u.toString(), 'cache-control': 'no-store' });
-      res.end();
+      // 302 로 보내지 않는다: 폼 제출 뒤 리다이렉트는 CSP form-action 이 끝까지 검사해서,
+      // 돌아갈 주소가 다시 다른 곳으로 넘기면(Gemini: googleusercontent → google.com) 브라우저가 막는다.
+      // 페이지의 meta refresh 로 넘기면 폼 제출이 아니라 새 이동이라 막히지 않는다.
+      const to = esc(u.toString());
+      page(res, {
+        title: params.code ? '연결했습니다' : '연결하지 않았습니다',
+        head: `<meta http-equiv="refresh" content="0;url=${to}">`,
+        body: `<h1>${params.code ? '연결했습니다' : '연결하지 않았습니다'}</h1>
+<p>${esc(r.clientName)} 로 돌아갑니다. 넘어가지 않으면 아래 버튼을 누르세요.</p>
+<p><a class="btn primary big" href="${to}">돌아가기</a></p>`,
+      });
     };
     if (body.action !== 'allow') return finish({ error: 'access_denied' });
     let user = getAuth(req)?.user;
