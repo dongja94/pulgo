@@ -142,7 +142,7 @@ export function sessionTranscript(sessionId) {
     if (!id) return '';
     if (!items.has(id)) items.set(id, db.prepare('SELECT title, kind FROM items WHERE id = ?').get(id));
     const it = items.get(id);
-    return it ? `${it.kind === 'concept' ? '개념' : '문제'} "${it.title}" [${id}]` : `[${id}]`;
+    return it ? `${{ concept: '개념', passage: '지문' }[it.kind] || '문제'} "${it.title}" [${id}]` : `[${id}]`;
   };
   const mm = (t) => `${String(Math.floor(t / 60000)).padStart(2, '0')}:${String(Math.floor(t / 1000) % 60).padStart(2, '0')}`;
   const lines = [];

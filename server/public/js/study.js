@@ -39,6 +39,7 @@ export function flatten(wb) {
 
 export function itemIcon(it) {
   if (it.kind === 'concept') return '📖';
+  if (it.kind === 'passage') return '📄';
   if (it.section === 'test') return '🏁';
   if (it.section === 'extra') return '✨';
   return '✏️';
@@ -236,8 +237,7 @@ export async function viewStudy(el, { wbId, itemId }) {
   }
 
   // 듣기: 대본을 읽어 준다. plays 번까지 (제출하거나 정답을 보면 더 들을 수 있다)
-  function listenCard() {
-    const L = item.listen;
+  function listenCard(L = item.listen) {
     let played = 0;
     let stopped = false;
     let playing = false;
@@ -260,7 +260,7 @@ export async function viewStudy(el, { wbId, itemId }) {
       } catch (e) { toast(e.message, { kind: 'error' }); }
       playing = false; draw();
     }
-    cardRedraw = draw;
+    if (L === item.listen) cardRedraw = draw;
     draw();
     return h('div', { class: 'listen-card no-lookup' },
       h('div', { class: 'listen-head' }, h('span', { class: 'listen-icon', text: '🎧' }), h('strong', { text: item.kind === 'problem' ? '잘 듣고 답하세요' : '들어 보세요' }),
@@ -282,7 +282,11 @@ export async function viewStudy(el, { wbId, itemId }) {
     content.dataset.lang = curLang || '';
     const st = wb.stats[item.id];
     const badge = item.kind === 'concept' ? h('span', { class: 'badge concept', text: '개념' })
+      : item.kind === 'passage' ? h('span', { class: 'badge concept', text: '📄 지문' })
       : h('span', { class: 'badge problem', text: TYPE_LABEL[item.type] || '문제' });
+    const pa = passageOf(item);
+    const group = pa ? passageGroup(pa) : [];
+    const groupPos = pa ? h('span', { class: 'badge passage-pos', text: `지문 문제 ${group.findIndex((x) => x.id === item.id) + 1} / ${group.length}` }) : null;
     const sec = SEC_LABEL[item.section] ? h('span', { class: `badge ${item.section}`, text: SEC_LABEL[item.section] }) : null;
     let testPos = null;
     if (item.section === 'test') {
@@ -290,7 +294,7 @@ export async function viewStudy(el, { wbId, itemId }) {
       testPos = h('span', { class: 'muted', text: ` ${tests.findIndex((x) => x.id === item.id) + 1} / ${tests.length}` });
     }
     content.append(
-      h('div', { class: 'item-head' }, badge, sec, testPos, item.personal ? h('span', { class: 'badge extra', text: '나만 보는 문제' }) : null,
+      h('div', { class: 'item-head' }, badge, sec, testPos, groupPos, item.personal ? h('span', { class: 'badge extra', text: '나만 보는 문제' }) : null,
         item.author === 'ai' ? h('span', { class: 'badge ai', text: '🤖 AI 출제' }) : null,
         st ? h('span', { class: 'muted small', text: ` ${statusIcon(st)} ${st.tries}번 풀었음` }) : null),
       h('h1', { class: 'item-title', text: item.title }));
@@ -298,18 +302,37 @@ export async function viewStudy(el, { wbId, itemId }) {
     cardRedraw = null;
     if (curLang) content.append(langTools(bodyEl));
     if (item.listen) content.append(listenCard());
+    if (pa) content.append(passageBox(pa));
     const ref = origRef();
     if (ref) content.append(ref);
     content.append(bodyEl);
     if (item.listen && item.kind !== 'problem' && item.listen.script) content.append(scriptEl());
 
     if (item.kind === 'problem') content.append(answerArea());
-    else {
+    else if (item.kind === 'passage') {
+      const qs = passageGroup(item);
+      content.append(h('div', { class: 'concept-actions' },
+        qs.length ? h('p', { class: 'muted', text: `이 지문을 읽고 ${qs.length}문제를 풀어요. 문제마다 위에 지문이 함께 나와요.` }) : null,
+        h('button', { class: 'btn primary', text: qs.length ? '지문을 읽었어요 → 문제 풀기' : '다음', onclick: () => move(1) })));
+    } else {
       content.append(h('div', { class: 'concept-actions' },
         h('button', { class: 'btn', text: '🤖 이 개념이 잘 이해가 안 돼요', onclick: () => { openSide('ai'); quickAsk('이 개념이 무슨 뜻인지 쉽게 설명해 주세요. 예시도 들어 주세요.'); } }),
         h('button', { class: 'btn primary', text: '이해했어요 → 다음', onclick: () => move(1) })));
     }
     content.scrollTop = 0;
+  }
+
+  // 지문 하나에 문제 여러 개: 문제의 지문, 지문의 문제들
+  function passageOf(x) { return x?.passageId ? flat.find((y) => y.id === x.passageId) || null : null; }
+  function passageGroup(pa) { return flat.filter((y) => y.passageId === pa.id); }
+  function withPassage(x) { const pa = passageOf(x); return pa ? { ...x, passage: { title: pa.title, body: pa.body, listen: pa.listen } } : x; }
+  function passageBox(pa) {
+    const k = flat.findIndex((y) => y.id === pa.id);
+    return h('details', { class: 'passage-box', open: true },
+      h('summary', {}, `📄 ${pa.title || '지문'}`),
+      pa.listen ? listenCard(pa.listen) : null,
+      mdEl(pa.body || '', 'md item-body'),
+      k >= 0 ? h('button', { class: 'btn small', text: '지문만 크게 보기', onclick: () => { idx = k; render(); } }) : null);
   }
 
   // 비슷한 문제: 원래 문제와 바로 앞 문제의 지문을 펼쳐 볼 수 있게 ("앞의 시" 처럼 다른 문제를 가리키는 경우)
@@ -323,7 +346,8 @@ export async function viewStudy(el, { wbId, itemId }) {
       mdEl(x.body || '', 'md item-body'),
       x.choices?.length ? h('ol', { class: 'orig-choices' }, x.choices.map((c) => h('li', {}, h('span', { html: mdInline(c) })))) : null,
       h('button', { class: 'btn small', text: `${label}로 가기`, onclick: () => { const k = flat.findIndex((y) => y.id === x.id); if (k >= 0) { idx = k; render(); } } }));
-    const cards = [o ? card(o, '원래 문제', refers && !p) : null, p ? card(p, '앞 문제', refers) : null].filter(Boolean);
+    const op = passageOf(o);
+    const cards = [op ? card(op, '원래 문제의 지문', refers) : null, o ? card(o, '원래 문제', refers && !p && !op) : null, p ? card(p, '앞 문제', refers && !op) : null].filter(Boolean);
     return cards.length ? h('div', { class: 'orig-refs' }, cards) : null;
   }
 
@@ -482,7 +506,7 @@ export async function viewStudy(el, { wbId, itemId }) {
         clear(out).append(h('div', { class: 'expl-card waiting' }, h('strong', { text: `⚡ ${API_AIS[p].name} 가 채점하는 중…` })));
         try {
           if (!solution?.answer) solution = await get(`/api/items/${item.id}/solution`).catch(() => solution);
-          const g = await gradeWithApi({ p, item, answerText: solution?.answer, image, typed });
+          const g = await gradeWithApi({ p, item: withPassage(item), answerText: solution?.answer, image, typed });
           const r = await post(`/api/attempts/${attemptId}/grade`, g);
           showGrade(r.grade);
         } catch (ex) { clear(out); toast(ex.message, { kind: 'error' }); }
@@ -495,7 +519,7 @@ export async function viewStudy(el, { wbId, itemId }) {
         pickAi(`ai:${k}`);
         try {
           if (aiCan('connector')) await post(`/api/attempts/${attemptId}/grade-request`);
-          toast(sendToClaude(connectorPrompt.grade(attemptId, item, typed)), { ms: 6000 });
+          toast(sendToClaude(connectorPrompt.grade(attemptId, withPassage(item), typed)), { ms: 6000 });
           const back = aiCan('connector') && aiCan('write');
           clear(out).append(h('div', { class: 'expl-card waiting' }, h('strong', { text: back ? `⏳ ${aiName()} 의 채점을 기다리는 중…` : `💬 ${aiName()} 대화창에서 채점 결과를 보세요` }),
             h('p', { class: 'muted small', text: back ? `${aiName()} 대화창에서 보내기를 누르세요. 채점이 끝나면 점수가 이 화면에 나타나요.` : `${aiName()} 는 결과를 풀고로 보내 줄 수 없어서 대화창에 나와요.` })));
@@ -696,7 +720,7 @@ export async function viewStudy(el, { wbId, itemId }) {
       list.append(h('div', { class: 'ol-unit' }, h('span', { text: u.title }), tests.length ? h('span', { class: 'muted small', text: `종합 ${done}/${tests.length}` }) : null));
       flat.forEach((it, k) => {
         if (it.unit.id !== u.id) return;
-        list.append(h('button', { class: `ol-item ${k === idx ? 'on' : ''}`, onclick: () => { idx = k; render(); outline.classList.remove('open'); } },
+        list.append(h('button', { class: `ol-item ${k === idx ? 'on' : ''} ${it.passageId ? 'in-passage' : ''}`, onclick: () => { idx = k; render(); outline.classList.remove('open'); } },
           h('span', { text: itemIcon(it) }), h('span', { class: 'grow', text: it.title || '(제목 없음)' }),
           h('span', { text: statusIcon(wb.stats[it.id]) }), wb.comments[it.id] ? h('span', { class: 'muted small', text: `💬${wb.comments[it.id]}` }) : null));
       });
@@ -790,7 +814,7 @@ export async function viewStudy(el, { wbId, itemId }) {
       try {
         if (item.kind === 'problem' && !solution) solution = await get(`/api/items/${item.id}/solution`).catch(() => null);
         const attempts = item.kind === 'problem' ? (await get(`/api/attempts?itemId=${item.id}`)).attempts : [];
-        const r = await explainWithApi({ p: apiP, item, question: text, noteImage: image, attempts, solution, onText: (t) => { out.innerHTML = md(t); } });
+        const r = await explainWithApi({ p: apiP, item: withPassage(item), question: text, noteImage: image, attempts, solution, onText: (t) => { out.innerHTML = md(t); } });
         const saved = await post('/api/explanations', { itemId: item.id, question: text, text: r.text, author: r.model, clientId: session.clientId });
         card.replaceWith(explCard(saved.explanation, true));
       } catch (e) {
@@ -806,7 +830,7 @@ export async function viewStudy(el, { wbId, itemId }) {
       } else {
         pickAi(to); // 고른 AI 로 보내고, 다음에도 먼저 고른다
         waitQid = r.question.id;
-        const msg = sendToClaude(connectorPrompt.question(r.question.id, text, item));
+        const msg = sendToClaude(connectorPrompt.question(r.question.id, text, withPassage(item)));
         toast(msg, { ms: 6000 });
         waiting?.remove();
         const back = aiCan('connector') && aiCan('write'); // 설명이 이 화면으로 오는지
@@ -897,7 +921,7 @@ export async function viewStudy(el, { wbId, itemId }) {
         const wait = modal('문제를 만드는 중…', h('p', { text: `${API_AIS[ap].name} 가 비슷한 문제를 만들고 있어요. 잠시만 기다려 주세요.` }), []);
         try {
           if (!solution) solution = await get(`/api/items/${item.id}/solution`).catch(() => null);
-          const probs = await makeProblemsWithApi({ p: ap, source: problemText(item, { solution }), n: Number(n.value), request: extra.value });
+          const probs = await makeProblemsWithApi({ p: ap, source: problemText(withPassage(item), { solution }), n: Number(n.value), request: extra.value });
           const r = await post(`/api/units/${item.unit.id}/items/bulk`, { items: probs, similarTo: item.id, author: 'ai' });
           wait.close();
           await reload(r.ids[0]);

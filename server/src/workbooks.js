@@ -10,7 +10,7 @@ import { postMessage } from './social.js';
 import { compare, DEFAULT_PASS } from '../public/js/score.js';
 
 const VIS = ['private', 'users', 'public'];
-const KINDS = ['concept', 'problem'];
+const KINDS = ['concept', 'problem', 'passage']; // passage: 여러 문제가 함께 보는 지문 (뒤따르는 문제 중 passage:true 인 것이 이 지문을 본다)
 const SECTIONS = ['main', 'test', 'extra'];
 // speak: 소리 내어 읽기 (발음 확인) · dictation: 받아쓰기 (불러 주는 문장을 칸에 손으로 쓰고 AI 가 채점) · essay: 서술형·논술 (AI 채점)
 const TYPES = ['choice', 'short', 'essay', 'speak', 'dictation'];
@@ -70,6 +70,10 @@ const q = {
     AND (i.personal_user_id IS NULL OR i.personal_user_id = ?) ORDER BY n.ord, n.id, i.ord, i.id`),
   itemsOfUnit: db.prepare('SELECT * FROM items WHERE unit_id = ? AND (personal_user_id IS NULL OR personal_user_id = ?) ORDER BY ord, id'),
   item: db.prepare('SELECT i.*, n.workbook_id, n.title AS unit_title FROM items i JOIN units n ON n.id = i.unit_id WHERE i.id = ?'),
+  // 지문 문제가 보는 지문: 같은 단원·같은 구분에서 바로 앞에 있는 가장 가까운 지문
+  passageBefore: db.prepare(`SELECT * FROM items WHERE unit_id = :u AND section = :s AND kind = 'passage' AND (ord < :o OR (ord = :o AND id < :id))
+    AND (personal_user_id IS NULL OR personal_user_id = :p) ORDER BY ord DESC, id DESC LIMIT 1`),
+  itemAfter: db.prepare('SELECT ord FROM items WHERE unit_id = ? AND (ord > ? OR (ord = ? AND id > ?)) ORDER BY ord, id LIMIT 1'),
   insertItem: db.prepare(`INSERT INTO items (unit_id, ord, kind, section, title, body, data, personal_user_id, similar_to, author, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
   updateItem: db.prepare('UPDATE items SET kind = ?, section = ?, title = ?, body = ?, data = ?, updated_at = ? WHERE id = ?'),
@@ -214,6 +218,32 @@ function normDictation(x, fallback) {
 const normScore = (n, d) => (Number.isFinite(Number(n)) && Number(n) > 0 ? Math.min(1000, Math.round(Number(n) * 10) / 10) : d);
 
 // AI·가져오기 입력을 저장 형식으로. 문제 필드는 item.data 안이나 item 바로 아래 둘 다 받는다
+// 지문 하나에 문제 여러 개: {kind:"passage", title, body, problems:[문제…]} 를 지문 + passage:true 문제들로 편다
+export function expandItems(list) {
+  return (Array.isArray(list) ? list : []).flatMap((x) => {
+    if (!x || typeof x !== 'object') return [];
+    const kids = x.kind === 'passage' ? (Array.isArray(x.problems) ? x.problems : Array.isArray(x.items) ? x.items : null) : null;
+    if (!kids) return [x];
+    const { problems, items, ...passage } = x;
+    return [passage, ...kids.filter((k) => k && typeof k === 'object').map((k) => ({ ...k, kind: 'problem', passage: true, section: k.section || x.section }))];
+  });
+}
+// 지문 문제마다 볼 지문 id 를 붙인다. rows: 단원·ord 순서의 항목들 (itemOut 한 것, unitId·section 필요)
+export function linkPassages(rows) {
+  const last = new Map();
+  for (const it of rows) {
+    const k = `${it.unitId}:${it.section}`;
+    if (it.kind === 'passage') last.set(k, it.id);
+    else if (it.passage && last.has(k)) it.passageId = last.get(k);
+  }
+  return rows;
+}
+// DB 항목 하나의 지문 (없으면 null)
+export function passageOf(it) {
+  if (it.kind !== 'problem' || !parse(it.data, {}).passage) return null;
+  return q.passageBefore.get({ u: it.unit_id, s: it.section, o: it.ord, id: it.id, p: it.personal_user_id ?? 0 }) || null;
+}
+
 export function normalizeItem(x = {}) {
   const kind = KINDS.includes(x.kind) ? x.kind : (x.choices || x.answer !== undefined || x.type ? 'problem' : 'concept');
   let section = SECTIONS.includes(x.section) ? x.section : 'main';
@@ -251,9 +281,11 @@ export function normalizeItem(x = {}) {
       type: type === 'speak' && !speak ? 'short' : type, choices: type === 'choice' ? choices : [], answer,
       explanation: String(src.explanation ?? src.solution ?? '').slice(0, MAX_BODY),
       hints: Array.isArray(src.hints) ? src.hints.map((h) => String(h).slice(0, 2000)).slice(0, 5) : [],
+      // 바로 앞 지문을 보고 푸는 문제
+      ...(src.passage === true || src.passage === 1 || src.passage === 'true' ? { passage: true } : {}),
     };
   }
-  if (!out.title) out.title = kind === 'concept' ? '개념' : '';
+  if (!out.title) out.title = kind === 'concept' ? '개념' : kind === 'passage' ? '지문' : '';
   return out;
 }
 
@@ -292,6 +324,7 @@ export function itemOut(it, full) {
     if (data.maxScore) o.maxScore = data.maxScore;
     o.choices = data.choices || [];
     o.hintCount = (data.hints || []).length;
+    if (data.passage) o.passage = true;
     if (full) { o.answer = data.answer; o.explanation = data.explanation; o.hints = data.hints || []; }
   }
   return o;
@@ -323,6 +356,7 @@ export function wbFull(w, auth) {
     if (!byUnit.has(it.unit_id)) byUnit.set(it.unit_id, []);
     byUnit.get(it.unit_id).push(itemOut(it, edit && !it.personal_user_id ? true : false));
   }
+  for (const list of byUnit.values()) linkPassages(list);
   const stats = {};
   if (uid) for (const s of q.statsOf.all(uid, w.id)) stats[s.item_id] = { tries: s.tries, ever: s.ever, last: s.last };
   const comments = {};
@@ -353,13 +387,18 @@ function createWorkbookRaw(userId, spec, origin) {
 function addUnitRaw(wbId, u, author) {
   const ord = q.maxUnitOrd.get(wbId).m + 1;
   const uid = Number(q.insertUnit.run(wbId, ord, clean(u.title, 200) || '새 단원', clean(u.summary, 2000)).lastInsertRowid);
-  for (const x of (Array.isArray(u.items) ? u.items : []).slice(0, 500)) addItemRaw(uid, x, { author });
+  for (const x of expandItems(u.items).slice(0, 500)) addItemRaw(uid, x, { author });
   return uid;
 }
-export function addItemRaw(unitId, x, { personalUserId = null, similarTo = null, author = '' } = {}) {
+export function addItemRaw(unitId, x, { personalUserId = null, similarTo = null, author = '', after = null } = {}) {
   const n = normalizeItem(x);
   const t = now();
-  const ord = q.maxItemOrd.get(unitId).m + 1;
+  let ord = q.maxItemOrd.get(unitId).m + 1;
+  // after: 이 항목 바로 뒤에 넣는다 (지문 문제 추가)
+  if (after && after.unit_id === unitId) {
+    const nx = q.itemAfter.get(unitId, after.ord, after.ord, after.id);
+    ord = nx ? (after.ord + nx.ord) / 2 : after.ord + 1;
+  }
   return Number(q.insertItem.run(unitId, ord, n.kind, n.section, n.title, n.body, JSON.stringify(n.data), personalUserId, similarTo, author, t, t).lastInsertRowid);
 }
 
@@ -369,7 +408,7 @@ export function addItems(auth, unitId, list, { similarTo = null, author = '', pe
   const { u, w } = unitOf(auth, unitId, false);
   const edit = canEdit(auth, w);
   const asPersonal = similarTo ? true : personal === null ? !edit : (personal || !edit);
-  const ids = tx(() => (Array.isArray(list) ? list : []).slice(0, 50).map((x) => {
+  const ids = tx(() => expandItems(list).slice(0, 60).map((x) => {
     const spec = { ...x };
     if (asPersonal || similarTo) spec.section = spec.section === 'test' && edit && !asPersonal ? 'test' : 'extra';
     return addItemRaw(u.id, spec, { personalUserId: asPersonal ? auth.user.id : null, similarTo, author });
@@ -391,6 +430,7 @@ export function exportWb(w, auth) {
         if (d.listen) o.listen = d.listen;
         if (d.speak) o.speak = d.speak;
         if (it.kind === 'problem') Object.assign(o, { type: d.type, choices: d.choices, hints: d.hints }, full || w.visibility === 'public' ? { answer: d.answer, explanation: d.explanation } : {});
+        if (d.passage) o.passage = true;
         return o;
       }),
     })),
@@ -621,7 +661,8 @@ export function workbookRoutes(r) {
   r.post('/api/units/:id/items', async (c) => {
     const { u, w } = unitOf(c.auth, c.p.id, true);
     const b = await c.body();
-    const id = addItemRaw(u.id, b, { author: c.auth.user.username });
+    const after = b.afterId ? q.item.get(int(b.afterId)) : null;
+    const id = addItemRaw(u.id, b, { author: c.auth.user.username, after: after?.unit_id === u.id ? after : null });
     q.touchWb.run(now(), w.id);
     return { item: itemOut(q.item.get(id), true) };
   });
@@ -633,7 +674,8 @@ export function workbookRoutes(r) {
   });
   r.get('/api/items/:id', (c) => {
     const { it, w } = readableItem(c.auth, c.p.id);
-    return { item: itemOut(it, canEdit(c.auth, w) || it.personal_user_id === c.auth?.user.id), workbookId: w.id };
+    const pa = passageOf(it);
+    return { item: { ...itemOut(it, canEdit(c.auth, w) || it.personal_user_id === c.auth?.user.id), ...(pa ? { passageId: pa.id } : {}) }, workbookId: w.id };
   }, { optional: true });
   r.patch('/api/items/:id', async (c) => {
     const { it, w } = readableItem(c.auth, c.p.id);

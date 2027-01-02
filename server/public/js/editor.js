@@ -36,7 +36,7 @@ export async function viewEditor(el, { id }) {
           h('button', { class: 'icon-btn', title: '아래로', text: '↓', onclick: () => moveUnit(u, 'down') }),
           h('button', { class: 'icon-btn', title: '단원 이름·요약', text: '✏', onclick: () => editUnit(u) }),
           h('button', { class: 'icon-btn', title: '단원 지우기', text: '🗑', onclick: () => dropUnit(u) })),
-        items.map((it) => h('div', { class: `ed-item ${it.id === curId ? 'on' : ''}`, onclick: () => openItem(it.id) },
+        items.map((it) => h('div', { class: `ed-item ${it.id === curId ? 'on' : ''} ${it.passageId ? 'in-passage' : ''}`, onclick: () => openItem(it.id) },
           h('span', { text: itemIcon(it) }), h('span', { class: 'grow', text: it.title || '(제목 없음)' }),
           it.author === 'ai' ? h('span', { class: 'small', text: '🤖' }) : null,
           h('button', { class: 'icon-btn small', text: '↑', onclick: (e) => { e.stopPropagation(); moveItem(it, 'up'); } }),
@@ -44,6 +44,7 @@ export async function viewEditor(el, { id }) {
         h('div', { class: 'ed-add' },
           h('button', { class: 'btn small', text: '+ 개념', onclick: () => addItem(u, { kind: 'concept', title: '새 개념', body: '' }) }),
           h('button', { class: 'btn small', text: '+ 문제', onclick: () => addItem(u, { kind: 'problem', type: 'choice', title: '새 문제', body: '', choices: ['', '', '', ''], answer: '1' }) }),
+          h('button', { class: 'btn small', text: '+ 지문', title: '지문 하나에 문제 여러 개 (독해·듣기)', onclick: () => addItem(u, { kind: 'passage', title: '[1~3] 다음 글을 읽고 물음에 답하시오.', body: '' }) }),
           h('button', { class: 'btn small', text: '+ 받아쓰기', title: '문장을 불러 주면 칸에 받아쓰고 AI 가 채점', onclick: () => addItem(u, { kind: 'problem', type: 'dictation', title: `받아쓰기 ${u.items.filter((x) => x.type === 'dictation').length + 1}회`, body: '잘 듣고 칸에 바르게 쓰세요.', dictation: { sentences: [] } }) }),
           h('button', { class: 'btn small', text: '+ 종합테스트', onclick: () => addItem(u, { kind: 'problem', section: 'test', type: 'choice', title: '[종합] 새 문제', body: '', choices: ['', '', '', ''], answer: '1' }) }),
           h('button', { class: 'btn small ai', text: '🤖 AI 문제', onclick: () => aiDialog(u) }))));
@@ -71,6 +72,7 @@ export async function viewEditor(el, { id }) {
   }
   async function addItem(u, spec) {
     const r = await post(`/api/units/${u.id}/items`, spec);
+    if (spec.kind === 'passage') toast('지문을 만들었어요. 지문을 쓰고 "+ 이 지문의 문제" 로 문제를 더하세요');
     await reload();
     openItem(r.item.id);
   }
@@ -89,7 +91,19 @@ export async function viewEditor(el, { id }) {
     body.addEventListener('input', upd);
     upd.flush();
     const imgBtn = h('button', { class: 'btn small', text: '🖼 그림 넣기', onclick: () => uploadImage(body, upd) });
-    form.append(h('div', { class: 'ed-row' }, h('span', { class: 'badge', text: item.kind === 'concept' ? '📖 개념 설명' : '✏️ 문제' }), h('span', { class: 'grow' }),
+    const KLABEL = { concept: '📖 개념 설명', passage: '📄 지문 (여러 문제가 함께 봄)', problem: '✏️ 문제' };
+    // 지문: 이 지문을 보고 푸는 문제를 지문 묶음 끝에 더한다
+    const addPassageProblem = async () => {
+      const u = wb.units.find((x) => x.id === item.unitId);
+      const group = u ? u.items.filter((x) => x.passageId === item.id) : [];
+      const after = group.length ? group[group.length - 1].id : item.id;
+      const r = await post(`/api/units/${item.unitId}/items`, { kind: 'problem', type: 'choice', passage: true, section: item.section, title: `${group.length + 1}. 새 문제`, body: '', choices: ['', '', '', '', ''], answer: '1', afterId: after });
+      await reload();
+      openItem(r.item.id);
+    };
+    const passageChk = h('input', { type: 'checkbox', checked: !!item.passage });
+    form.append(h('div', { class: 'ed-row' }, h('span', { class: 'badge', text: KLABEL[item.kind] || '✏️ 문제' }), h('span', { class: 'grow' }),
+      item.kind === 'passage' ? h('button', { class: 'btn small primary', text: '+ 이 지문의 문제', onclick: () => addPassageProblem() }) : null,
       h('button', { class: 'btn small danger', text: '🗑 지우기', onclick: async () => {
         if (!(await confirmBox('지우기', '이 항목을 지울까요?', '지우기'))) return;
         await del(`/api/items/${item.id}`);
@@ -98,8 +112,9 @@ export async function viewEditor(el, { id }) {
         reload();
       } })),
     h('label', { class: 'field' }, '제목', title),
-    item.kind === 'problem' ? h('label', { class: 'field' }, '구분', section) : '',
-    h('div', { class: 'field' }, h('div', { class: 'row' }, h('span', { text: item.kind === 'concept' ? '설명' : '문제' }), h('span', { class: 'grow' }), imgBtn), body),
+    item.kind !== 'concept' ? h('label', { class: 'field' }, '구분', section) : '',
+    item.kind === 'problem' ? h('label', { class: 'check' }, passageChk, item.passageId || !item.passage ? ' 📄 바로 위 지문을 보고 푸는 문제 (문제에는 물음만 쓰고, 지문은 앱이 함께 보여 줘요)' : ' 📄 바로 위 지문을 보고 푸는 문제 — 위에 지문이 없어요. 지문 바로 뒤로 옮기세요') : '',
+    h('div', { class: 'field' }, h('div', { class: 'row' }, h('span', { text: item.kind === 'concept' ? '설명' : item.kind === 'passage' ? '지문' : '문제' }), h('span', { class: 'grow' }), imgBtn), body),
     h('div', { class: 'field' }, h('span', { class: 'muted small', text: '미리보기' }), preview));
 
     // 듣기 (선택): 대본을 TTS 로 읽어 준다
@@ -184,8 +199,10 @@ export async function viewEditor(el, { id }) {
         ...(type.value === 'essay' ? { rubric: rubric.value, maxScore: Number(maxScore.value) } : {}),
         type: type.value, choices: type.value === 'choice' ? choices.map((c) => c.trim()).filter(Boolean) : [],
         answer: answerEl.value, explanation: explanation.value, hints: hints.value.split('\n').map((x) => x.trim()).filter(Boolean), section: section.value,
+        passage: passageChk.checked,
       });
     }
+    if (item.kind === 'passage') getProblem = () => ({ section: section.value });
     form.append(h('div', { class: 'row' }, h('button', { class: 'btn primary big', text: '저장', onclick: async () => {
       try {
         await patch(`/api/items/${item.id}`, { title: title.value, body: body.value, ...getListen(), ...getProblem() });

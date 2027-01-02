@@ -424,7 +424,9 @@ async function callGemini({ key, model, system, text, b64, schema, onText, maxTo
 const parseJson = (t) => JSON.parse(stripFence(t));
 
 function problemText(item, { solution } = {}) {
-  const lines = [`[${item.kind === 'concept' ? '개념 설명' : '문제'}] ${item.title || ''}`, item.body];
+  const lines = [`[${item.kind === 'concept' ? '개념 설명' : item.kind === 'passage' ? '지문' : '문제'}] ${item.title || ''}`, item.body];
+  // 지문을 보고 푸는 문제면 지문을 먼저
+  if (item.passage?.body) lines.unshift(`[지문] ${item.passage.title || ''}\n\n${item.passage.body}${item.passage.listen?.script ? `\n\n(듣기 대본)\n${item.passage.listen.script}` : ''}`);
   if (item.kind === 'problem') {
     if (item.choices?.length) lines.push(item.choices.map((c, i) => `${i + 1}) ${c}`).join('\n'));
     if (solution?.answer) lines.push(`(정답: ${solution.answer})`);
@@ -486,15 +488,16 @@ export async function makeProblemsWithApi({ p = aiConf.api, source, n = 3, reque
 const WORKBOOK_ITEM = {
   type: 'object',
   properties: {
-    kind: { type: 'string', enum: ['concept', 'problem'] },
+    kind: { type: 'string', enum: ['concept', 'problem', 'passage'] },
     section: { type: 'string', enum: ['main', 'test'] },
+    passage: { type: 'boolean' },
     title: { type: 'string' }, body: { type: 'string' },
     type: { type: 'string', enum: ['choice', 'short', 'essay'] },
     choices: { type: 'array', items: { type: 'string' } },
     answer: { type: 'string' }, explanation: { type: 'string' },
     hints: { type: 'array', items: { type: 'string' } },
   },
-  required: ['kind', 'section', 'title', 'body', 'type', 'choices', 'answer', 'explanation', 'hints'],
+  required: ['kind', 'section', 'passage', 'title', 'body', 'type', 'choices', 'answer', 'explanation', 'hints'],
   additionalProperties: false,
 };
 const WORKBOOK_SCHEMA = {
@@ -508,6 +511,7 @@ const WORKBOOK_SCHEMA = {
 };
 const WB_MAKER = `${MAKER}
 - 지금은 문제집 한 권을 만듭니다. 단원마다 개념 설명(kind "concept", section "main", body 에 설명, 나머지는 빈 값) → 관련 문제(kind "problem", section "main") → 단원 끝 종합테스트 문제(kind "problem", section "test") 순서로 items 를 넣으세요.
+- 국어·영어 독해처럼 지문 하나에 문제 여러 개가 필요하면: 지문(kind "passage", title 은 "[1~3] 다음 글을 읽고 물음에 답하시오." 처럼, body 에 지문 전체, 나머지는 빈 값) 바로 뒤에 그 문제들을 passage true 로 넣으세요. 그 문제들의 body 에는 지문을 다시 쓰지 말고 물음만 씁니다. 다른 문제는 passage false.
 - grade 는 "초5"·"중2"·"고1" 처럼, subject 는 "수학"·"국어" 처럼, cover 는 표지 이모지 하나.`;
 // onProgress(글자 수): 만드는 동안 조금씩 불린다
 export async function makeWorkbookWithApi({ p = aiConf.api, topic, onProgress }) {
@@ -516,7 +520,8 @@ export async function makeWorkbookWithApi({ p = aiConf.api, topic, onProgress })
   try { wb = parseJson(r.text); } catch { throw new Error('문제집을 만들지 못했습니다. 다시 해 보세요 (분량을 줄이면 잘 돼요)'); }
   if (!wb?.units?.length) throw new Error('문제집 내용이 비어 있습니다. 부탁을 더 자세히 써 보세요');
   // 개념에는 문제 필드가 필요 없다
-  for (const u of wb.units) u.items = (u.items || []).map((x) => (x.kind === 'concept' ? { kind: 'concept', title: x.title, body: x.body } : x));
+  for (const u of wb.units) u.items = (u.items || []).map((x) => (x.kind === 'concept' ? { kind: 'concept', title: x.title, body: x.body }
+    : x.kind === 'passage' ? { kind: 'passage', section: x.section, title: x.title, body: x.body } : x));
   return { ...wb, origin: 'ai', model: r.model };
 }
 

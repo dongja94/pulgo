@@ -640,6 +640,36 @@ await step('감독관: 전체·학년·과목 범위로 풀이 기록 보기', a
   assert.deepEqual((await api(A, 'GET', '/api/students')).students, []);
 });
 
+await step('지문 하나에 문제 여러 개', async () => {
+  const w = (await api(B, 'POST', '/api/workbooks', { title: '국어 독해', units: [{ title: '1단원', items: [
+    { kind: 'concept', title: '개념', body: '설명' },
+    { kind: 'passage', title: '[1~2] 다음 글을 읽고 물음에 답하시오.', body: '옛날 옛적에 호랑이가 살았다.', problems: [
+      { title: '1.', body: '무엇이 살았나?', type: 'short', answer: '호랑이' },
+      { title: '2.', body: '언제 이야기인가?', type: 'choice', choices: ['옛날', '지금'], answer: '1' }] },
+    { kind: 'problem', title: '3.', body: '따로 문제', type: 'short', answer: 'x' }] }] })).workbook;
+  const full = (await api(B, 'GET', `/api/workbooks/${w.id}`)).workbook;
+  const [, pa, q1, q2, q3] = full.units[0].items;
+  assert.equal(pa.kind, 'passage');
+  assert.equal(q1.passageId, pa.id);
+  assert.equal(q2.passageId, pa.id);
+  assert.equal(q3.passageId, undefined);
+  assert.equal((await api(B, 'GET', `/api/items/${q2.id}`)).item.passageId, pa.id);
+  // 지문 문제 추가: 묶음 끝(2번 뒤)에 들어간다
+  const add = (await api(B, 'POST', `/api/units/${full.units[0].id}/items`, { kind: 'problem', passage: true, title: '2-1.', body: '?', type: 'short', answer: 'a', afterId: q2.id })).item;
+  let ids = (await api(B, 'GET', `/api/workbooks/${w.id}`)).workbook.units[0].items.map((x) => [x.id, x.passageId || 0]);
+  assert.deepEqual(ids.slice(1), [[pa.id, 0], [q1.id, pa.id], [q2.id, pa.id], [add.id, pa.id], [q3.id, 0]]);
+  // 고쳐도 지문 문제 표시는 그대로, 끄면 풀린다
+  await api(B, 'PATCH', `/api/items/${q1.id}`, { body: '무엇이 살았나요?' });
+  assert.equal((await api(B, 'GET', `/api/items/${q1.id}`)).item.passageId, pa.id);
+  await api(B, 'PATCH', `/api/items/${add.id}`, { passage: false });
+  assert.equal((await api(B, 'GET', `/api/items/${add.id}`)).item.passageId, undefined);
+  // 복사해도 묶음이 유지된다
+  const cp = (await api(B, 'POST', `/api/workbooks/${w.id}/copy`, {})).workbook;
+  const citems = (await api(B, 'GET', `/api/workbooks/${cp.id}`)).workbook.units[0].items;
+  assert.equal(citems[2].passageId, citems[1].id);
+  assert.equal(citems[3].passageId, citems[1].id);
+});
+
 await step('Begent 계정(SSO) 로그인: 연결·새로 시작·웹훅', async () => {
   const conf = await api(null, 'GET', '/api/auth/config');
   assert.equal(conf.sso, true);

@@ -5,7 +5,7 @@ import { db } from './db.js';
 import { live } from './live.js';
 import { clean, int, json } from './http.js';
 import {
-  wbq, canEdit, readableWb, readableItem, currentOf, itemOut, createWorkbook, addItems, noteImagePath, exportWb, normalizeItem,
+  wbq, canEdit, readableWb, readableItem, currentOf, passageOf, itemOut, createWorkbook, addItems, noteImagePath, exportWb, normalizeItem,
   attemptImagePath, saveGrade, pendingGrades,
 } from './workbooks.js';
 import { addExplanation, aiq, questionImagePath } from './ai.js';
@@ -24,6 +24,7 @@ const INSTRUCTIONS = `풀고(pulgo) 문제집 앱의 서버입니다. 사용자�
 - "비슷한 문제 내줘"·복습 문제는 add_similar_problems (문제 하나와 비슷하게, 또는 단원 전체 수준에 맞게). 학생에게만 보이는 개인 추가문제로 들어가고 문제집 자체는 바뀌지 않습니다. 앱에 바로 나타납니다. (add_items 는 문제집을 고치는 것이라 비슷한 문제에는 쓰지 마세요.)
 - 문제집·단원을 새로 만들 때는 create_workbook, add_unit, add_items. 문제 하나는 {kind:"problem", section, title, body, type:"choice"|"short"|"essay", choices, answer, explanation, hints} 이고 개념 설명은 {kind:"concept", title, body} 입니다. 객관식 answer 는 1부터 세는 보기 번호("2"), 단답형은 정답 글자(여러 개 허용이면 "3|셋"), 서술형은 모범 답안입니다.
 - 단원 구성은 보통 개념 → 관련 문제 → (단원 끝) 종합테스트(section:"test") 순서입니다.
+- 지문 하나에 문제 여러 개 (국어·영어 독해, "[1~3] 다음 글을 읽고 물음에 답하시오"): {kind:"passage", title:"[1~3] 다음 글을 읽고 물음에 답하시오.", body:"지문 전체", problems:[문제, 문제, …]} 로 넣으면 앱이 지문을 한 번 보여 주고, 문제마다 위에 지문을 함께 보여 줍니다. 문제 body 에는 지문을 다시 쓰지 말고 물음만 쓰세요. (따로 넣을 때는 지문 항목 바로 뒤의 문제에 passage:true 를 붙입니다.) 듣기 지문이면 passage 에 listen 을 넣으세요.
 - 듣기 문제(국어·영어 듣기평가): 문제·개념에 listen:{lang:"en"|"ko", script, plays} 를 넣으면 앱이 대본을 TTS 로 읽어 줍니다. 대본 줄마다 "M: …", "W: …"(또는 "남: …", "여: …", "A: …") 처럼 말하는 사람을 붙이면 목소리가 바뀝니다. 대본은 학생이 답을 낸 뒤에 보입니다. 본문에는 "대화를 듣고, 두 사람이 만날 장소로 알맞은 것은?" 처럼 지시문만 쓰세요. plays 는 들을 수 있는 횟수(기본 2, 0=제한 없음).
 - 읽기(발음) 문제: type:"speak", speak:{text:"읽을 문장", lang:"en", hide:false, pass:0.8}. 학생이 소리 내어 읽으면 음성 인식으로 맞힌 낱말 비율을 보고 pass 이상이면 정답입니다. hide:true 면 글을 숨기고 들려준 뒤 따라 말하게 합니다. 본문에는 "다음 문장을 소리 내어 읽어 보세요." 같은 지시문을 쓰세요.
 - 받아쓰기(초등 국어·영어): type:"dictation", dictation:{sentences:["문장1", …(최대 10개)], lang:"ko", repeat:5, gap:3}. 앱이 문장을 하나씩 번호와 함께 repeat 번(사이에 gap 초 쉬고) 불러 주고, 학생이 다 쓰고 '다음' 을 누르면 다음 문장을 부릅니다. 학생은 칸 공책에 손글씨로 씁니다. 학년 수준에 맞는 받침·띄어쓰기·문장부호 연습 문장을 쓰세요. 본문에는 "잘 듣고 칸에 바르게 쓰세요." 같은 지시문만. 한 회차를 문제 하나로, 1회·2회… 처럼 여러 문제로 만드세요.
@@ -40,7 +41,7 @@ const parse = (s, d) => { try { return JSON.parse(s); } catch { return d; } };
 const ITEM_SCHEMA = {
   type: 'object',
   properties: {
-    kind: { type: 'string', enum: ['concept', 'problem'] },
+    kind: { type: 'string', enum: ['concept', 'problem', 'passage'], description: 'passage=여러 문제가 함께 보는 지문 (problems 에 그 문제들)' },
     section: { type: 'string', enum: ['main', 'test', 'extra'], description: 'main=본문(개념·관련문제), test=단원 종합테스트, extra=추가문제' },
     title: { type: 'string' },
     body: { type: 'string', description: '마크다운. 수식은 $...$ / $$...$$' },
@@ -61,6 +62,8 @@ const ITEM_SCHEMA = {
     },
     rubric: { type: 'string', description: '서술형·논술 채점 기준 (항목별 배점)' },
     maxScore: { type: 'number', description: '서술형·논술 배점 (기본 10)' },
+    passage: { type: 'boolean', description: '문제: 바로 앞 지문(kind passage)을 보고 푸는 문제. problems 안에 넣으면 저절로 붙는다' },
+    problems: { type: 'array', items: { type: 'object' }, description: 'kind 가 passage 일 때: 이 지문을 보고 푸는 문제들 (문제 항목 형식, body 에는 물음만)' },
     speak: {
       type: 'object', description: 'type 이 speak 일 때: 소리 내어 읽을 글. 음성 인식으로 맞힌 낱말 비율이 pass 이상이면 정답',
       properties: { text: { type: 'string' }, lang: { type: 'string', enum: ['en', 'ko'] }, hide: { type: 'boolean', description: 'true 면 글을 숨기고 듣고 따라 말하기' }, pass: { type: 'number', description: '0~1, 기본 0.8' } },
@@ -70,9 +73,15 @@ const ITEM_SCHEMA = {
   required: ['kind', 'title', 'body'],
 };
 
+const KIND = { concept: '개념', problem: '문제', passage: '지문' };
+function passageText(pa) {
+  const pd = parse(pa.data, {});
+  return `[지문 ${pa.id}] ${pa.title || ''}\n${pa.body}${pd.listen?.script ? `\n지문 듣기 대본: ${pd.listen.script}` : ''}\n\n`;
+}
 export function itemText(it, { withAnswer = true } = {}) {
   const d = parse(it.data, {});
-  const head = `[${it.kind === 'concept' ? '개념' : '문제'} ${it.id}] ${it.title || ''}${it.unit_title ? ` — 단원 "${it.unit_title}"` : ''}${it.section !== 'main' ? ` (${SEC[it.section]})` : ''}${it.personal_user_id ? ' · 이 학생의 개인 추가문제' : ''}`;
+  const pa = passageOf(it);
+  const head = `${pa ? passageText(pa) : ''}[${KIND[it.kind] || '문제'} ${it.id}]${pa ? ' (위 지문을 보고 푸는 문제)' : ''} ${it.title || ''}${it.unit_title ? ` — 단원 "${it.unit_title}"` : ''}${it.section !== 'main' ? ` (${SEC[it.section]})` : ''}${it.personal_user_id ? ' · 이 학생의 개인 추가문제' : ''}`;
   const lines = [head, it.body];
   if (d.listen?.script) lines.push(`듣기 대본 (${d.listen.lang === 'ko' ? '한국어' : '영어'}, 학생은 듣기만 함):\n${d.listen.script}`);
   if (d.speak) lines.push(`소리 내어 읽을 글${d.speak.hide ? ' (숨기고 듣고 따라 말하기)' : ''}: ${d.speak.text}`);
@@ -116,7 +125,7 @@ export function mcpRoutes({ oauth }) {
       lines.push(`\n## 단원 [${u.id}] ${u.title}`);
       for (const it of items.filter((x) => x.unit_id === u.id)) {
         const d = it.kind === 'problem' ? parse(it.data, {}) : {};
-        lines.push(`- [${it.id}] ${it.kind === 'concept' ? '개념' : `문제(${TYPE[d.type] || ''})`} ${it.title}${it.section !== 'main' ? ` · ${SEC[it.section]}` : ''}${it.personal_user_id ? ' · 개인' : ''}`);
+        lines.push(`${d.passage ? '  ' : ''}- [${it.id}] ${it.kind === 'problem' ? `문제(${TYPE[d.type] || ''})${d.passage ? ' · 위 지문' : ''}` : KIND[it.kind]} ${it.title}${it.section !== 'main' ? ` · ${SEC[it.section]}` : ''}${it.personal_user_id ? ' · 개인' : ''}`);
       }
     }
     return lines.join('\n');
